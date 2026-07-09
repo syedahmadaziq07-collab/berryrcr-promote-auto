@@ -5,15 +5,11 @@ Keep this module cheap to import. Health checks must work even when bot
 dependencies or environment variables are broken.
 """
 
-from __future__ import annotations
-
-import asyncio
 import logging
 import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 
@@ -30,44 +26,58 @@ for path in (str(ROOT_DIR), str(BOT_DIR)):
     if path not in sys.path:
         sys.path.insert(0, path)
 
-try:
-    from dotenv import load_dotenv
-
-    load_dotenv(ROOT_DIR / ".env")
-    load_dotenv(BOT_DIR / ".env")
-except Exception as exc:  # pragma: no cover - local-dev convenience only
-    logger.warning("[STARTUP] dotenv load failed: %s", exc)
-
-
 app = FastAPI(title="Promote Auto - Vercel Webhook")
 
-bot: Any | None = None
-dp: Any | None = None
-_scheduler_service: Any | None = None
-_bot_setup_lock = asyncio.Lock()
-bot_setup_error: str | None = None
+bot = None
+dp = None
+_scheduler_service = None
+_bot_setup_lock = None
+bot_setup_error = None
 
 
-def _utc_now() -> str:
+def _utc_now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def _env(name: str) -> str:
+def _env(name):
     return os.getenv(name, "").strip()
 
 
-async def ensure_bot_ready() -> None:
+def get_bot_setup_lock():
+    global _bot_setup_lock
+
+    if _bot_setup_lock is None:
+        import asyncio
+
+        _bot_setup_lock = asyncio.Lock()
+
+    return _bot_setup_lock
+
+
+def load_local_env():
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(ROOT_DIR / ".env")
+        load_dotenv(BOT_DIR / ".env")
+    except Exception as exc:
+        logger.warning("[STARTUP] dotenv load failed: %s", exc)
+
+
+async def ensure_bot_ready():
     """Lazy-load aiogram, handlers, config, scheduler, Telethon/Supabase chain."""
     global bot, dp, _scheduler_service, bot_setup_error
 
     if bot is not None and dp is not None:
         return
 
-    async with _bot_setup_lock:
+    async with get_bot_setup_lock():
         if bot is not None and dp is not None:
             return
 
         try:
+            load_local_env()
+
             from aiogram import Bot, Dispatcher
             from aiogram.fsm.storage.memory import MemoryStorage
             from config import BOT_TOKEN
@@ -100,7 +110,7 @@ async def ensure_bot_ready() -> None:
             raise HTTPException(status_code=500, detail="Bot setup failed") from exc
 
 
-def _check_cron_secret(request: Request) -> None:
+def _check_cron_secret(request: Request):
     expected = _env("CRON_SECRET")
     if not expected:
         raise HTTPException(status_code=500, detail="CRON_SECRET not configured")
@@ -113,7 +123,7 @@ def _check_cron_secret(request: Request) -> None:
 
 
 @app.get("/")
-async def root() -> dict[str, Any]:
+async def root():
     return {
         "status": "ok",
         "app": "Promote Auto by @berryrcr",
@@ -123,8 +133,13 @@ async def root() -> dict[str, Any]:
     }
 
 
+@app.get("/api/ping")
+async def ping():
+    return {"ok": True}
+
+
 @app.get("/api/health")
-async def health() -> dict[str, Any]:
+async def health():
     return {
         "status": "healthy",
         "bot_ready": bot is not None and dp is not None,
@@ -134,7 +149,7 @@ async def health() -> dict[str, Any]:
 
 
 @app.post("/api/admin/set-webhook")
-async def set_webhook(request: Request) -> dict[str, Any]:
+async def set_webhook(request: Request):
     await ensure_bot_ready()
 
     expected_admin_secret = _env("ADMIN_WEBHOOK_SETUP_SECRET")
@@ -162,7 +177,7 @@ async def set_webhook(request: Request) -> dict[str, Any]:
 
 
 @app.post("/api/telegram/webhook")
-async def telegram_webhook(request: Request) -> dict[str, bool]:
+async def telegram_webhook(request: Request):
     await ensure_bot_ready()
 
     expected_secret = _env("TELEGRAM_WEBHOOK_SECRET")
@@ -183,7 +198,7 @@ async def telegram_webhook(request: Request) -> dict[str, bool]:
 
 
 @app.get("/api/cron/promote")
-async def cron_promote(request: Request) -> dict[str, Any]:
+async def cron_promote(request: Request):
     _check_cron_secret(request)
     await ensure_bot_ready()
 
@@ -200,7 +215,7 @@ async def cron_promote(request: Request) -> dict[str, Any]:
 
         rows = response.data or []
         now = datetime.now(timezone.utc)
-        to_run: list[int] = []
+        to_run = []
 
         for row in rows:
             user_id = int(row["user_id"])
@@ -241,6 +256,8 @@ async def cron_promote(request: Request) -> dict[str, Any]:
             _scheduler_service.run_promo_once_for_user(user_id, is_immediate=False)
             for user_id in to_run
         ]
+        import asyncio
+
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         errors = [
@@ -264,7 +281,7 @@ async def cron_promote(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail="Cron promote failed") from exc
 
 
-def _parse_datetime(value: Any) -> datetime:
+def _parse_datetime(value):
     if isinstance(value, datetime):
         parsed = value
     else:
