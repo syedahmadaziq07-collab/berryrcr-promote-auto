@@ -45,13 +45,11 @@ class BotSetupError(Exception):
     pass
 
 
-async def ensure_bot_ready():
+async def build_bot_runtime():
     global bot, dp, scheduler_service, update_model
     global bot_setup_error, bot_setup_error_type
 
-    if bot is not None and dp is not None and update_model is not None:
-        return
-
+    bot_instance = None
     try:
         import asyncio
         from dotenv import load_dotenv
@@ -78,14 +76,17 @@ async def ensure_bot_ready():
 
         scheduler_module.set_bot(bot_instance)
 
-        bot = bot_instance
-        dp = dispatcher
+        bot = None
+        dp = None
         scheduler_service = scheduler_module
-        update_model = Update
+        update_model = None
         bot_setup_error = None
         bot_setup_error_type = None
+        return bot_instance, dispatcher, scheduler_module, Update
 
     except Exception as exc:
+        if bot_instance is not None:
+            await close_bot_runtime(bot_instance)
         bot = None
         dp = None
         scheduler_service = None
@@ -94,6 +95,69 @@ async def ensure_bot_ready():
         bot_setup_error_type = type(exc).__name__
         log_exception("[BOT_SETUP] failed", exc)
         raise BotSetupError(f"{bot_setup_error_type}: {bot_setup_error}") from exc
+
+
+async def close_bot_runtime(bot_instance):
+    try:
+        await bot_instance.session.close()
+    except Exception as exc:
+        log_exception("[BOT_SETUP] close session failed", exc)
+
+
+async def debug_bot_setup_async():
+    bot_instance, dispatcher, scheduler_module, update_cls = await build_bot_runtime()
+    try:
+        return {
+            "ok": True,
+            "bot_ready": True,
+            "error": None,
+            "type": None,
+        }
+    finally:
+        await close_bot_runtime(bot_instance)
+
+
+async def set_webhook_async():
+    bot_instance, dispatcher, scheduler_module, update_cls = await build_bot_runtime()
+    try:
+        public_url = env("VERCEL_PUBLIC_URL").rstrip("/")
+        if not public_url:
+            raise RuntimeError("VERCEL_PUBLIC_URL not configured")
+
+        webhook_secret = env("TELEGRAM_WEBHOOK_SECRET")
+        if not webhook_secret:
+            raise RuntimeError("TELEGRAM_WEBHOOK_SECRET not configured")
+
+        webhook_url = f"{public_url}/api/telegram/webhook"
+        await bot_instance.set_webhook(
+            url=webhook_url,
+            secret_token=webhook_secret,
+            drop_pending_updates=True,
+        )
+        return webhook_url
+    finally:
+        await close_bot_runtime(bot_instance)
+
+
+async def process_telegram_update_async(data):
+    bot_instance, dispatcher, scheduler_module, update_cls = await build_bot_runtime()
+    try:
+        update = update_cls.model_validate(data, context={"bot": bot_instance})
+        await dispatcher.feed_update(bot_instance, update)
+    finally:
+        await close_bot_runtime(bot_instance)
+
+
+async def cron_promote_async():
+    bot_instance, dispatcher, scheduler_module, update_cls = await build_bot_runtime()
+    try:
+        return {
+            "ok": True,
+            "message": "cron endpoint alive",
+            "bot_ready": True,
+        }
+    finally:
+        await close_bot_runtime(bot_instance)
 
 
 def run_async(coro):
@@ -159,7 +223,7 @@ class handler(BaseHTTPRequestHandler):
                 "app": "Promote Auto by @berryrcr",
                 "mode": "vercel-webhook",
                 "runtime": "base-http-handler",
-                "bot_ready": bot is not None and dp is not None,
+                "bot_ready": False,
                 "timestamp": utc_now(),
             })
             return
@@ -171,7 +235,7 @@ class handler(BaseHTTPRequestHandler):
         if path == "/api/health":
             self.send_json(200, {
                 "status": "healthy",
-                "bot_ready": bot is not None and dp is not None,
+                "bot_ready": False,
                 "bot_setup_error": bot_setup_error,
                 "timestamp": utc_now(),
             })
@@ -205,13 +269,7 @@ class handler(BaseHTTPRequestHandler):
             return
 
         try:
-            run_async(ensure_bot_ready())
-            self.send_json(200, {
-                "ok": True,
-                "bot_ready": bot is not None and dp is not None,
-                "error": None,
-                "type": None,
-            })
+            self.send_json(200, run_async(debug_bot_setup_async()))
         except Exception as exc:
             log_exception("[DEBUG] bot setup failed", exc)
             self.send_json(200, {
@@ -226,30 +284,7 @@ class handler(BaseHTTPRequestHandler):
             return
 
         try:
-            run_async(ensure_bot_ready())
-
-            public_url = env("VERCEL_PUBLIC_URL").rstrip("/")
-            if not public_url:
-                self.send_json(500, {
-                    "ok": False,
-                    "error": "VERCEL_PUBLIC_URL not configured",
-                })
-                return
-
-            webhook_secret = env("TELEGRAM_WEBHOOK_SECRET")
-            if not webhook_secret:
-                self.send_json(500, {
-                    "ok": False,
-                    "error": "TELEGRAM_WEBHOOK_SECRET not configured",
-                })
-                return
-
-            webhook_url = f"{public_url}/api/telegram/webhook"
-            run_async(bot.set_webhook(
-                url=webhook_url,
-                secret_token=webhook_secret,
-                drop_pending_updates=True,
-            ))
+            webhook_url = run_async(set_webhook_async())
             self.send_json(200, {"ok": True, "webhook_url": webhook_url})
 
         except Exception as exc:
@@ -278,9 +313,7 @@ class handler(BaseHTTPRequestHandler):
 
         try:
             data = self.read_json_body()
-            run_async(ensure_bot_ready())
-            update = update_model.model_validate(data, context={"bot": bot})
-            run_async(dp.feed_update(bot, update))
+            run_async(process_telegram_update_async(data))
             self.send_json(200, {"ok": True})
 
         except Exception as exc:
@@ -298,12 +331,7 @@ class handler(BaseHTTPRequestHandler):
             return
 
         try:
-            run_async(ensure_bot_ready())
-            self.send_json(200, {
-                "ok": True,
-                "message": "cron endpoint alive",
-                "bot_ready": bot is not None and dp is not None,
-            })
+            self.send_json(200, run_async(cron_promote_async()))
         except Exception as exc:
             log_exception("[CRON] failed", exc)
             self.send_json(500, {
