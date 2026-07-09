@@ -222,7 +222,7 @@ class handler(BaseHTTPRequestHandler):
             })
 
     def handle_set_webhook(self):
-        if not self.check_admin_secret(allow_query=False):
+        if not self.check_admin_secret(allow_query=True):
             return
 
         try:
