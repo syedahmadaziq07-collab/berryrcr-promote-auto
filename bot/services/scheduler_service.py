@@ -27,8 +27,20 @@ from utils.id_normalizer import normalize_telegram_id
 
 logger = logging.getLogger(__name__)
 
-scheduler = AsyncIOScheduler()
+scheduler = None
 _bot_instance = None
+
+
+def get_scheduler() -> "AsyncIOScheduler":
+    """
+    Lazy init AsyncIOScheduler — diwujudkan hanya apabila dipanggil,
+    bukan semasa module import. Selamat untuk Vercel serverless.
+    """
+    global scheduler
+    if scheduler is None:
+        scheduler = AsyncIOScheduler()
+    return scheduler
+
 
 
 def _to_telethon_id(gid: str) -> int:
@@ -225,9 +237,9 @@ def start_promo_job(user_id: int, delay_minutes: int = MIN_DELAY_MINUTES):
     if delay_minutes < MIN_DELAY_MINUTES:
         delay_minutes = MIN_DELAY_MINUTES
     job_id = get_job_id(user_id)
-    existing = scheduler.get_job(job_id)
+    existing = get_scheduler().get_job(job_id)
     if existing:
-        scheduler.remove_job(job_id)
+        get_scheduler().remove_job(job_id)
         logger.info(
             "[PROMO] duplicate_promote_job_removed — user_id=%s | job_id=%s",
             user_id, job_id,
@@ -239,7 +251,7 @@ def start_promo_job(user_id: int, delay_minutes: int = MIN_DELAY_MINUTES):
         )
     # next_run_time = selepas delay — mesej pertama dihantar terus dari promote handler
     next_run_time = datetime.now() + timedelta(minutes=delay_minutes)
-    scheduler.add_job(
+    get_scheduler().add_job(
         _run_promo,
         trigger=IntervalTrigger(minutes=delay_minutes),
         id=job_id,
@@ -248,7 +260,7 @@ def start_promo_job(user_id: int, delay_minutes: int = MIN_DELAY_MINUTES):
         max_instances=1,
         next_run_time=next_run_time,
     )
-    job = scheduler.get_job(job_id)
+    job = get_scheduler().get_job(job_id)
     next_run = job.next_run_time if job else "?"
     logger.info(
         "[PROMO] promote_job_created — user_id=%s | job_id=%s | jarak=%dm | next_scheduled_run=%s",
@@ -318,8 +330,8 @@ async def run_promo_once_for_user(
 
 def stop_promo_job(user_id: int):
     job_id = get_job_id(user_id)
-    if scheduler.get_job(job_id):
-        scheduler.remove_job(job_id)
+    if get_scheduler().get_job(job_id):
+        get_scheduler().remove_job(job_id)
     _promo_rotation.pop(user_id, None)
     logger.info("[PROMO] Job DIHENTIKAN — user_id=%s", user_id)
 
@@ -844,7 +856,7 @@ async def _run_promo(user_id: int, is_immediate: bool = False, delay_minutes: in
 
         if _bot_instance and (is_immediate or notif_aktif):
             # Kira next run untuk paparan
-            job = scheduler.get_job(get_job_id(user_id))
+            job = get_scheduler().get_job(get_job_id(user_id))
             next_promote_str = "–"
             if job and job.next_run_time:
                 import pytz
@@ -942,14 +954,14 @@ def register_leaderboard_reset_job():
     """Daftarkan atau pulihkan job reset leaderboard bulanan.
     Dipanggil pada setiap bot startup — selamat untuk dipanggil berulang kali.
     """
-    if scheduler.get_job(_LEADERBOARD_RESET_JOB_ID):
-        scheduler.remove_job(_LEADERBOARD_RESET_JOB_ID)
+    if get_scheduler().get_job(_LEADERBOARD_RESET_JOB_ID):
+        get_scheduler().remove_job(_LEADERBOARD_RESET_JOB_ID)
 
     trigger = CronTrigger(
         day=1, hour=0, minute=0, second=0,
         timezone=_MY_TZ,
     )
-    scheduler.add_job(
+    get_scheduler().add_job(
         _run_monthly_leaderboard_reset,
         trigger=trigger,
         id=_LEADERBOARD_RESET_JOB_ID,
@@ -997,7 +1009,7 @@ async def restore_running_promos():
 
 
 def start_scheduler():
-    if not scheduler.running:
-        scheduler.start()
+    if not get_scheduler().running:
+        get_scheduler().start()
         logger.info("[PROMO] APScheduler dimulakan")
     register_leaderboard_reset_job()

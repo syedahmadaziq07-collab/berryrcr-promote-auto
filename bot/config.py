@@ -26,7 +26,7 @@ SUPABASE_URL: str = os.getenv("SUPABASE_URL", "")
 SUPABASE_KEY: str = os.getenv("SUPABASE_KEY", "")
 
 # Vercel serverless: project directory bukan writable — guna /tmp
-_is_vercel = os.getenv("VERCEL") == "1" or bool(os.getenv("VERCEL_URL"))
+_is_vercel = bool(os.getenv("VERCEL") or os.getenv("VERCEL_ENV"))
 
 if _is_vercel:
     SESSIONS_DIR = Path("/tmp") / "sessions"

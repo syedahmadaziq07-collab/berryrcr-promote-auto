@@ -10,8 +10,11 @@ PENTING:
   - Tiada polling / getUpdates di sini
   - Tiada APScheduler global yang bergantung kepada process hidup 24/7
   - Tiada infinite loop
+  - Bot setup LAZY — hanya berlaku semasa request pertama yang memerlukannya
+  - /api/health sentiasa return 200 tanpa bergantung kepada bot setup
 """
 
+# ── Standard library + FastAPI sahaja di peringkat module ─────────────────
 import sys
 import os
 import asyncio
@@ -27,13 +30,13 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# ── Path setup — supaya import lama dari bot/ masih berfungsi ──────────────
+# ── Path setup — supaya import dari bot/ berfungsi ────────────────────────
 ROOT_DIR = Path(__file__).resolve().parents[1]
 BOT_DIR = ROOT_DIR / "bot"
 sys.path.insert(0, str(ROOT_DIR))
 sys.path.insert(0, str(BOT_DIR))
 
-# ── Load .env jika ada (development local) ─────────────────────────────────
+# ── Load .env jika ada (development local) ────────────────────────────────
 try:
     from dotenv import load_dotenv
     load_dotenv(BOT_DIR / ".env")
@@ -41,58 +44,79 @@ try:
 except Exception as _e:
     logger.warning("[STARTUP] dotenv load gagal: %s", _e)
 
-# ── Env secrets (baca awal — sebelum bot import, supaya health boleh reply) ─
+# ── Env secrets — baca awal supaya health endpoint boleh reply ────────────
 TELEGRAM_WEBHOOK_SECRET: str = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
 ADMIN_WEBHOOK_SETUP_SECRET: str = os.getenv("ADMIN_WEBHOOK_SETUP_SECRET", "")
 CRON_SECRET: str = os.getenv("CRON_SECRET", "")
 VERCEL_PUBLIC_URL: str = os.getenv("VERCEL_PUBLIC_URL", "").rstrip("/")
 
-# ── Bot setup — wrapped supaya startup error tidak crash keseluruhan function ─
+# ── Lazy bot state — TIDAK diinisialisasi semasa module load ──────────────
 bot = None
 dp = None
-scheduler_service = None
-_bot_ready = False
-_bot_error: str = ""
+_scheduler_service = None
+bot_setup_error: str | None = None
+_bot_setup_done: bool = False
 
-try:
-    from config import BOT_TOKEN
-    from handlers import all_routers
-    from services import scheduler_service as _svc
 
-    from aiogram import Bot, Dispatcher
-    from aiogram.types import Update
-    from aiogram.fsm.storage.memory import MemoryStorage
+def ensure_bot_ready():
+    """
+    Inisialisasi bot, dispatcher, dan scheduler service sekali sahaja.
+    Dipanggil oleh endpoint yang memerlukan bot — BUKAN oleh /api/health.
 
-    if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN tidak dikonfigurasi dalam environment variables")
+    Thread-safe untuk single-threaded async Vercel environment.
+    Jika setup gagal, raise HTTPException 500 dengan mesej ralat.
+    """
+    global bot, dp, _scheduler_service, bot_setup_error, _bot_setup_done
 
-    bot = Bot(token=BOT_TOKEN)
-    dp = Dispatcher(storage=MemoryStorage())
+    # Sudah siap — return terus
+    if _bot_setup_done and bot is not None:
+        return
 
-    for router in all_routers:
-        dp.include_router(router)
+    # Setup pernah gagal — jangan cuba lagi, raise terus
+    if _bot_setup_done and bot is None:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Bot setup gagal: {bot_setup_error or 'unknown error'}",
+        )
 
-    scheduler_service = _svc
-    scheduler_service.set_bot(bot)
+    try:
+        # ── Import berat hanya berlaku di sini, bukan semasa module load ──
+        from config import BOT_TOKEN                               # noqa: PLC0415
+        from handlers import all_routers                           # noqa: PLC0415
+        from services import scheduler_service as _svc             # noqa: PLC0415
+        from aiogram import Bot, Dispatcher                        # noqa: PLC0415
+        from aiogram.fsm.storage.memory import MemoryStorage       # noqa: PLC0415
 
-    _bot_ready = True
-    logger.info("[STARTUP] Bot setup berjaya — aiogram + handlers loaded")
+        if not BOT_TOKEN:
+            raise RuntimeError("BOT_TOKEN tidak dikonfigurasi dalam environment variables")
 
-except Exception as _startup_err:
-    _bot_error = str(_startup_err)
-    logger.error("[STARTUP] Bot setup GAGAL: %s", _startup_err, exc_info=True)
+        bot = Bot(token=BOT_TOKEN)
+        dp = Dispatcher(storage=MemoryStorage())
+
+        for router in all_routers:
+            dp.include_router(router)
+
+        _scheduler_service = _svc
+        _scheduler_service.set_bot(bot)
+
+        _bot_setup_done = True
+        logger.info("[STARTUP] Bot setup berjaya — aiogram + handlers loaded")
+
+    except Exception as err:
+        bot_setup_error = str(err)
+        _bot_setup_done = True   # Jangan cuba semula — simpan error state
+        bot = None
+        dp = None
+        _scheduler_service = None
+        logger.error("[STARTUP] Bot setup GAGAL: %s", err, exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Bot setup gagal: {bot_setup_error}",
+        )
+
 
 # ── FastAPI app ───────────────────────────────────────────────────────────
 app = FastAPI(title="Promote Auto — Vercel Webhook")
-
-
-def _require_bot_ready():
-    """Raise 503 jika bot belum ready — guna dalam endpoints yang perlukan bot."""
-    if not _bot_ready:
-        raise HTTPException(
-            status_code=503,
-            detail=f"Bot not ready: {_bot_error or 'unknown startup error'}",
-        )
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -104,23 +128,25 @@ async def root():
         "status": "ok",
         "app": "Promote Auto by @berryrcr",
         "mode": "vercel-webhook",
-        "bot_ready": _bot_ready,
+        "bot_ready": bot is not None and dp is not None,
     }
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# GET /api/health  — Health check (sentiasa 200 walaupun bot gagal setup)
+# GET /api/health  — Health check (SENTIASA 200, tidak pernah crash)
 # ─────────────────────────────────────────────────────────────────────────
 @app.get("/api/health")
 async def health():
-    payload: dict = {
+    """
+    Endpoint ini TIDAK memanggil ensure_bot_ready().
+    Ia hanya report status semasa — selamat walaupun semua import gagal.
+    """
+    return {
         "status": "healthy",
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "bot_ready": _bot_ready,
+        "bot_ready": bot is not None and dp is not None,
+        "bot_setup_error": bot_setup_error,
     }
-    if not _bot_ready and _bot_error:
-        payload["error"] = _bot_error
-    return payload
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -128,9 +154,10 @@ async def health():
 # ─────────────────────────────────────────────────────────────────────────
 @app.post("/api/telegram/webhook")
 async def telegram_webhook(request: Request):
-    _require_bot_ready()
+    # Bot mesti ready sebelum proses update
+    ensure_bot_ready()
 
-    # Fail-closed: TELEGRAM_WEBHOOK_SECRET mesti dikonfigurasi
+    # Fail-closed: secret mesti dikonfigurasi
     if not TELEGRAM_WEBHOOK_SECRET:
         logger.error("[WEBHOOK] TELEGRAM_WEBHOOK_SECRET tidak dikonfigurasi")
         raise HTTPException(status_code=500, detail="Webhook secret not configured")
@@ -142,7 +169,7 @@ async def telegram_webhook(request: Request):
 
     data = await request.json()
 
-    from aiogram.types import Update as _Update
+    from aiogram.types import Update as _Update  # noqa: PLC0415
     update = _Update.model_validate(data, context={"bot": bot})
     await dp.feed_update(bot, update)
     return {"ok": True}
@@ -153,7 +180,7 @@ async def telegram_webhook(request: Request):
 # ─────────────────────────────────────────────────────────────────────────
 @app.post("/api/admin/set-webhook")
 async def set_webhook(request: Request):
-    _require_bot_ready()
+    ensure_bot_ready()
 
     admin_secret = request.headers.get("x-admin-secret", "")
     if not ADMIN_WEBHOOK_SETUP_SECRET or admin_secret != ADMIN_WEBHOOK_SETUP_SECRET:
@@ -182,7 +209,8 @@ async def set_webhook(request: Request):
 # ─────────────────────────────────────────────────────────────────────────
 @app.get("/api/cron/promote")
 async def cron_promote(request: Request):
-    _require_bot_ready()
+    # Bot mesti ready untuk cron juga
+    ensure_bot_ready()
 
     # Fail-closed: CRON_SECRET mesti dikonfigurasi
     expected = CRON_SECRET.strip()
@@ -205,7 +233,7 @@ async def cron_promote(request: Request):
     logger.info("[CRON] /api/cron/promote dimulakan")
 
     try:
-        from services.supabase_service import get_client
+        from services.supabase_service import get_client  # noqa: PLC0415
         client = await get_client()
 
         # Ambil semua promo yang is_running=True
@@ -256,7 +284,7 @@ async def cron_promote(request: Request):
         logger.info("[CRON] Akan trigger %d promo: %s", len(to_run), to_run)
 
         tasks = [
-            scheduler_service.run_promo_once_for_user(uid, is_immediate=False)
+            _scheduler_service.run_promo_once_for_user(uid, is_immediate=False)
             for uid in to_run
         ]
         results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -274,6 +302,8 @@ async def cron_promote(request: Request):
             "user_ids": to_run,
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("[CRON] Ralat tidak dijangka: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
