@@ -1,0 +1,81 @@
+Tolong audit dulu kenapa bot Telegram saya tidak running / tidak reply bila tekan /start selepas deploy ke Vercel.
+
+Jangan terus edit code dulu. Audit sahaja dan bagi laporan punca.
+
+Context semasa:
+- Vercel deployment sudah Ready.
+- URL utama `https://berryrcr-promote.vercel.app` boleh buka page static.
+- Tetapi `/api/health` sekarang crash dengan:
+  500 INTERNAL_SERVER_ERROR
+  FUNCTION_INVOCATION_FAILED
+- Bot Telegram tidak reply bila user tekan /start.
+- Sebelum ini build error Python/TypeScript sudah settle.
+- Sekarang masalah berlaku pada runtime serverless function.
+
+Sila audit perkara berikut secara detail:
+
+1. Semak `api/index.py`
+- Adakah `/api/health` import terlalu banyak benda sebelum route boleh jalan?
+- Adakah `from config import BOT_TOKEN`, `from handlers import all_routers`, atau `Bot(token=BOT_TOKEN)` menyebabkan function crash?
+- Adakah bot setup berlaku masa import module, bukan masa request?
+- Adakah webhook route `/api/telegram/webhook` betul untuk Vercel?
+
+2. Semak `bot/config.py`
+- Adakah `ADMIN_ID` wajib dan akan raise error jika env kosong?
+- Adakah `BOT_TOKEN` kosong akan menyebabkan Aiogram crash?
+- Adakah `API_ID`, `API_HASH`, `SUPABASE_URL`, `SUPABASE_KEY` wajib?
+- Adakah code cuba buat folder `bot/sessions` dan `bot/media` dalam Vercel filesystem?
+- Jika Vercel filesystem read-only, patutkah tukar ke `/tmp/sessions` dan `/tmp/media`?
+
+3. Semak semua import handlers
+- Adakah mana-mana handler import service yang terus connect Supabase/Telegram semasa startup?
+- Adakah mana-mana import memerlukan env tertentu dan crash kalau env kosong?
+- Adakah ada code yang hanya sesuai untuk polling/Replit tapi dipanggil dalam Vercel?
+
+4. Semak Vercel env requirements
+Senaraikan semua environment variables yang wajib ada:
+- BOT_TOKEN
+- API_ID
+- API_HASH
+- ADMIN_ID
+- SUPABASE_URL
+- SUPABASE_KEY
+- TELEGRAM_WEBHOOK_SECRET
+- ADMIN_WEBHOOK_SETUP_SECRET
+- CRON_SECRET
+- VERCEL_PUBLIC_URL
+
+Semak dalam code variable mana yang boleh menyebabkan crash kalau kosong.
+
+5. Semak webhook flow
+- Adakah endpoint `/api/admin/set-webhook` betul?
+- Adakah ia set webhook kepada `VERCEL_PUBLIC_URL + /api/telegram/webhook`?
+- Adakah kalau `VERCEL_PUBLIC_URL` salah, bot Telegram tidak reply?
+- Adakah perlu call endpoint set-webhook selepas deploy?
+- Adakah perlu delete old webhook atau drop pending updates?
+
+6. Semak route Vercel
+- Adakah `vercel.json` rewrite `/api/:path*` ke `/api/index.py` betul?
+- Adakah `/api/health` sepatutnya boleh return JSON walaupun bot setup gagal?
+- Kalau tidak, cadangkan refactor supaya health endpoint tidak crash.
+
+7. Audit Runtime Crash
+Cari punca paling mungkin untuk error:
+`500 FUNCTION_INVOCATION_FAILED`
+pada `/api/health`.
+
+Sila beri laporan dalam format ini:
+
+A. Punca paling mungkin
+B. Bukti dari file/line code
+C. Apa kesan kepada bot Telegram
+D. Fix yang dicadangkan
+E. File yang perlu diubah
+F. Risiko kalau ubah
+G. Urutan fix paling selamat
+
+Jangan modify code lagi.
+Jangan run bot.
+Jangan ubah `bot/main.py`.
+Jangan commit apa-apa dulu.
+Audit sahaja dulu.
