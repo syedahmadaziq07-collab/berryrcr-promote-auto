@@ -1,6 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "mkdir -p public && echo 'Skipping Node build for Python Vercel functions'",
+  "buildCommand": "mkdir -p public && echo '<!doctype html><html><head><title>Promote Auto API</title></head><body><h1>Promote Auto API is running</h1></body></html>' > public/index.html",
   "outputDirectory": "public",
   "functions": {
     "api/**/*.py": {
