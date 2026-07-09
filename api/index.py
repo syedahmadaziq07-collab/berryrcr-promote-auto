@@ -1,23 +1,11 @@
-"""
-Vercel Python entrypoint for Telegram webhook mode.
-
-Keep this module cheap to import. Health checks must work even when bot
-dependencies or environment variables are broken.
-"""
-
-import logging
+from http.server import BaseHTTPRequestHandler
+import json
 import os
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
+from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlparse
 
-from fastapi import FastAPI, HTTPException, Request
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-)
-logger = logging.getLogger(__name__)
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 BOT_DIR = ROOT_DIR / "bot"
@@ -26,315 +14,302 @@ for path in (str(ROOT_DIR), str(BOT_DIR)):
     if path not in sys.path:
         sys.path.insert(0, path)
 
-app = FastAPI(title="Promote Auto - Vercel Webhook")
 
 bot = None
 dp = None
-_scheduler_service = None
-_bot_setup_lock = None
+scheduler_service = None
+update_model = None
 bot_setup_error = None
 bot_setup_error_type = None
 
 
-def _utc_now():
+def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def _env(name):
+def env(name):
     return os.getenv(name, "").strip()
 
 
-def get_bot_setup_lock():
-    global _bot_setup_lock
-
-    if _bot_setup_lock is None:
-        import asyncio
-
-        _bot_setup_lock = asyncio.Lock()
-
-    return _bot_setup_lock
-
-
-def load_local_env():
+def log_exception(prefix, exc):
     try:
-        from dotenv import load_dotenv
+        import traceback
 
-        load_dotenv(ROOT_DIR / ".env")
-        load_dotenv(BOT_DIR / ".env")
-    except Exception as exc:
-        logger.warning("[STARTUP] dotenv load failed: %s", exc)
+        print(f"{prefix}: {type(exc).__name__}: {exc}")
+        traceback.print_exc()
+    except Exception:
+        print(f"{prefix}: {exc}")
+
+
+class BotSetupError(Exception):
+    pass
 
 
 async def ensure_bot_ready():
-    """Lazy-load aiogram, handlers, config, scheduler, Telethon/Supabase chain."""
-    global bot, dp, _scheduler_service, bot_setup_error, bot_setup_error_type
+    global bot, dp, scheduler_service, update_model
+    global bot_setup_error, bot_setup_error_type
 
-    if bot is not None and dp is not None:
+    if bot is not None and dp is not None and update_model is not None:
         return
 
-    async with get_bot_setup_lock():
-        if bot is not None and dp is not None:
+    try:
+        import asyncio
+        from dotenv import load_dotenv
+
+        await asyncio.sleep(0)
+        load_dotenv(ROOT_DIR / ".env")
+        load_dotenv(BOT_DIR / ".env")
+
+        from aiogram import Bot, Dispatcher
+        from aiogram.fsm.storage.memory import MemoryStorage
+        from aiogram.types import Update
+        from config import BOT_TOKEN
+        from handlers import all_routers
+        from services import scheduler_service as scheduler_module
+
+        if not BOT_TOKEN:
+            raise RuntimeError("BOT_TOKEN is not configured")
+
+        bot_instance = Bot(token=BOT_TOKEN)
+        dispatcher = Dispatcher(storage=MemoryStorage())
+
+        for router in all_routers:
+            dispatcher.include_router(router)
+
+        scheduler_module.set_bot(bot_instance)
+
+        bot = bot_instance
+        dp = dispatcher
+        scheduler_service = scheduler_module
+        update_model = Update
+        bot_setup_error = None
+        bot_setup_error_type = None
+
+    except Exception as exc:
+        bot = None
+        dp = None
+        scheduler_service = None
+        update_model = None
+        bot_setup_error = str(exc)
+        bot_setup_error_type = type(exc).__name__
+        log_exception("[BOT_SETUP] failed", exc)
+        raise BotSetupError(f"{bot_setup_error_type}: {bot_setup_error}") from exc
+
+
+def run_async(coro):
+    import asyncio
+
+    return asyncio.run(coro)
+
+
+class handler(BaseHTTPRequestHandler):
+    def send_json(self, status_code, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status_code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json_body(self):
+        length = int(self.headers.get("content-length", "0") or "0")
+        if length <= 0:
+            return {}
+        raw_body = self.rfile.read(length)
+        if not raw_body:
+            return {}
+        return json.loads(raw_body.decode("utf-8"))
+
+    def get_path(self):
+        return urlparse(self.path).path.rstrip("/") or "/"
+
+    def get_query(self):
+        parsed = parse_qs(urlparse(self.path).query)
+        return {key: values[-1] if values else "" for key, values in parsed.items()}
+
+    def check_admin_secret(self, allow_query=False):
+        expected = env("ADMIN_WEBHOOK_SETUP_SECRET")
+        supplied = self.headers.get("x-admin-secret", "")
+        query_secret = self.get_query().get("secret", "") if allow_query else ""
+        if not expected or (supplied != expected and query_secret != expected):
+            self.send_json(403, {"ok": False, "error": "Invalid admin secret"})
+            return False
+        return True
+
+    def check_cron_secret(self):
+        expected = env("CRON_SECRET")
+        if not expected:
+            self.send_json(500, {"ok": False, "error": "CRON_SECRET not configured"})
+            return False
+
+        auth_header = self.headers.get("authorization", "")
+        query_secret = self.get_query().get("secret", "")
+        if auth_header != f"Bearer {expected}" and query_secret != expected:
+            self.send_json(401, {"ok": False, "error": "Unauthorized"})
+            return False
+
+        return True
+
+    def do_GET(self):
+        path = self.get_path()
+
+        if path in ("/", "/api", "/api/index.py"):
+            self.send_json(200, {
+                "status": "ok",
+                "app": "Promote Auto by @berryrcr",
+                "mode": "vercel-webhook",
+                "runtime": "base-http-handler",
+                "bot_ready": bot is not None and dp is not None,
+                "timestamp": utc_now(),
+            })
+            return
+
+        if path == "/api/ping":
+            self.send_json(200, {"ok": True})
+            return
+
+        if path == "/api/health":
+            self.send_json(200, {
+                "status": "healthy",
+                "bot_ready": bot is not None and dp is not None,
+                "bot_setup_error": bot_setup_error,
+                "timestamp": utc_now(),
+            })
+            return
+
+        if path == "/api/debug/bot-setup":
+            self.handle_debug_bot_setup()
+            return
+
+        if path == "/api/cron/promote":
+            self.handle_cron_promote()
+            return
+
+        self.send_json(404, {"ok": False, "error": "Not found", "path": path})
+
+    def do_POST(self):
+        path = self.get_path()
+
+        if path == "/api/admin/set-webhook":
+            self.handle_set_webhook()
+            return
+
+        if path == "/api/telegram/webhook":
+            self.handle_telegram_webhook()
+            return
+
+        self.send_json(404, {"ok": False, "error": "Not found", "path": path})
+
+    def handle_debug_bot_setup(self):
+        if not self.check_admin_secret(allow_query=True):
             return
 
         try:
-            load_local_env()
+            run_async(ensure_bot_ready())
+            self.send_json(200, {
+                "ok": True,
+                "bot_ready": bot is not None and dp is not None,
+                "error": None,
+                "type": None,
+            })
+        except Exception as exc:
+            log_exception("[DEBUG] bot setup failed", exc)
+            self.send_json(200, {
+                "ok": False,
+                "bot_ready": False,
+                "error": bot_setup_error or str(exc),
+                "type": bot_setup_error_type or type(exc).__name__,
+            })
 
-            from aiogram import Bot, Dispatcher
-            from aiogram.fsm.storage.memory import MemoryStorage
-            from config import BOT_TOKEN
-            from handlers import all_routers
-            from services import scheduler_service
+    def handle_set_webhook(self):
+        if not self.check_admin_secret(allow_query=False):
+            return
 
-            if not BOT_TOKEN:
-                raise RuntimeError("BOT_TOKEN is not configured")
+        try:
+            run_async(ensure_bot_ready())
 
-            bot_instance = Bot(token=BOT_TOKEN)
-            dispatcher = Dispatcher(storage=MemoryStorage())
+            public_url = env("VERCEL_PUBLIC_URL").rstrip("/")
+            if not public_url:
+                self.send_json(500, {
+                    "ok": False,
+                    "error": "VERCEL_PUBLIC_URL not configured",
+                })
+                return
 
-            for router in all_routers:
-                dispatcher.include_router(router)
+            webhook_secret = env("TELEGRAM_WEBHOOK_SECRET")
+            if not webhook_secret:
+                self.send_json(500, {
+                    "ok": False,
+                    "error": "TELEGRAM_WEBHOOK_SECRET not configured",
+                })
+                return
 
-            scheduler_service.set_bot(bot_instance)
-
-            bot = bot_instance
-            dp = dispatcher
-            _scheduler_service = scheduler_service
-            bot_setup_error = None
-            bot_setup_error_type = None
-            logger.info("[STARTUP] Bot setup completed for webhook mode")
+            webhook_url = f"{public_url}/api/telegram/webhook"
+            run_async(bot.set_webhook(
+                url=webhook_url,
+                secret_token=webhook_secret,
+                drop_pending_updates=True,
+            ))
+            self.send_json(200, {"ok": True, "webhook_url": webhook_url})
 
         except Exception as exc:
-            bot = None
-            dp = None
-            _scheduler_service = None
-            bot_setup_error = str(exc)
-            bot_setup_error_type = type(exc).__name__
-            logger.error("[STARTUP] Bot setup failed: %s", exc, exc_info=True)
-            raise HTTPException(
-                status_code=500,
-                detail=f"Bot setup failed: {bot_setup_error_type}: {bot_setup_error}",
-            ) from exc
+            log_exception("[WEBHOOK] set webhook failed", exc)
+            self.send_json(500, {
+                "ok": False,
+                "error": str(exc),
+                "type": type(exc).__name__,
+                "bot_setup_error": bot_setup_error,
+                "bot_setup_error_type": bot_setup_error_type,
+            })
 
+    def handle_telegram_webhook(self):
+        expected_secret = env("TELEGRAM_WEBHOOK_SECRET")
+        if not expected_secret:
+            self.send_json(500, {
+                "ok": False,
+                "error": "TELEGRAM_WEBHOOK_SECRET not configured",
+            })
+            return
 
-def _check_cron_secret(request: Request):
-    expected = _env("CRON_SECRET")
-    if not expected:
-        raise HTTPException(status_code=500, detail="CRON_SECRET not configured")
+        received_secret = self.headers.get("x-telegram-bot-api-secret-token", "")
+        if received_secret != expected_secret:
+            self.send_json(403, {"ok": False, "error": "Invalid webhook secret"})
+            return
 
-    auth_header = request.headers.get("authorization", "")
-    query_secret = request.query_params.get("secret", "")
+        try:
+            data = self.read_json_body()
+            run_async(ensure_bot_ready())
+            update = update_model.model_validate(data, context={"bot": bot})
+            run_async(dp.feed_update(bot, update))
+            self.send_json(200, {"ok": True})
 
-    if auth_header != f"Bearer {expected}" and query_secret != expected:
-        raise HTTPException(status_code=401, detail="Unauthorized")
+        except Exception as exc:
+            log_exception("[WEBHOOK] update failed", exc)
+            self.send_json(500, {
+                "ok": False,
+                "error": str(exc),
+                "type": type(exc).__name__,
+                "bot_setup_error": bot_setup_error,
+                "bot_setup_error_type": bot_setup_error_type,
+            })
 
+    def handle_cron_promote(self):
+        if not self.check_cron_secret():
+            return
 
-def _check_admin_secret(request: Request):
-    expected = _env("ADMIN_WEBHOOK_SETUP_SECRET")
-    supplied = request.headers.get("x-admin-secret", "")
-    query_secret = request.query_params.get("secret", "")
-
-    if not expected or (supplied != expected and query_secret != expected):
-        raise HTTPException(status_code=403, detail="Invalid admin secret")
-
-
-@app.get("/")
-async def root():
-    return {
-        "status": "ok",
-        "app": "Promote Auto by @berryrcr",
-        "mode": "vercel-webhook",
-        "bot_ready": bot is not None and dp is not None,
-        "timestamp": _utc_now(),
-    }
-
-
-@app.get("/api/ping")
-async def ping():
-    return {"ok": True}
-
-
-@app.get("/api/health")
-async def health():
-    return {
-        "status": "healthy",
-        "bot_ready": bot is not None and dp is not None,
-        "bot_setup_error": bot_setup_error,
-        "timestamp": _utc_now(),
-    }
-
-
-@app.get("/api/debug/bot-setup")
-async def debug_bot_setup(request: Request):
-    _check_admin_secret(request)
-
-    try:
-        await ensure_bot_ready()
-        return {
-            "ok": True,
-            "bot_ready": bot is not None and dp is not None,
-            "error": None,
-            "type": None,
-        }
-    except HTTPException as exc:
-        logger.error("[DEBUG] Bot setup debug failed: %s", exc.detail, exc_info=True)
-        return {
-            "ok": False,
-            "bot_ready": False,
-            "error": bot_setup_error or str(exc.detail),
-            "type": bot_setup_error_type or type(exc).__name__,
-        }
-    except Exception as exc:
-        logger.error("[DEBUG] Bot setup debug failed: %s", exc, exc_info=True)
-        return {
-            "ok": False,
-            "bot_ready": False,
-            "error": str(exc),
-            "type": type(exc).__name__,
-        }
-
-
-@app.post("/api/admin/set-webhook")
-async def set_webhook(request: Request):
-    await ensure_bot_ready()
-
-    expected_admin_secret = _env("ADMIN_WEBHOOK_SETUP_SECRET")
-    admin_secret = request.headers.get("x-admin-secret", "")
-    if not expected_admin_secret or admin_secret != expected_admin_secret:
-        raise HTTPException(status_code=403, detail="Invalid admin secret")
-
-    public_url = _env("VERCEL_PUBLIC_URL").rstrip("/")
-    if not public_url:
-        raise HTTPException(status_code=500, detail="VERCEL_PUBLIC_URL not configured")
-
-    webhook_secret = _env("TELEGRAM_WEBHOOK_SECRET")
-    if not webhook_secret:
-        raise HTTPException(status_code=500, detail="TELEGRAM_WEBHOOK_SECRET not configured")
-
-    webhook_url = f"{public_url}/api/telegram/webhook"
-    await bot.set_webhook(
-        url=webhook_url,
-        secret_token=webhook_secret,
-        drop_pending_updates=True,
-    )
-
-    logger.info("[WEBHOOK] Telegram webhook set to %s", webhook_url)
-    return {"ok": True, "webhook_url": webhook_url}
-
-
-@app.post("/api/telegram/webhook")
-async def telegram_webhook(request: Request):
-    await ensure_bot_ready()
-
-    expected_secret = _env("TELEGRAM_WEBHOOK_SECRET")
-    if not expected_secret:
-        raise HTTPException(status_code=500, detail="TELEGRAM_WEBHOOK_SECRET not configured")
-
-    received_secret = request.headers.get("x-telegram-bot-api-secret-token", "")
-    if received_secret != expected_secret:
-        raise HTTPException(status_code=403, detail="Invalid webhook secret")
-
-    data = await request.json()
-
-    from aiogram.types import Update
-
-    update = Update.model_validate(data, context={"bot": bot})
-    await dp.feed_update(bot, update)
-    return {"ok": True}
-
-
-@app.get("/api/cron/promote")
-async def cron_promote(request: Request):
-    _check_cron_secret(request)
-    await ensure_bot_ready()
-
-    try:
-        from services.supabase_service import get_client
-
-        client = await get_client()
-        response = await (
-            client.table("promo_settings")
-            .select("user_id, delay_minutes, last_promote_at, next_promote_at")
-            .eq("is_running", True)
-            .execute()
-        )
-
-        rows = response.data or []
-        now = datetime.now(timezone.utc)
-        to_run = []
-
-        for row in rows:
-            user_id = int(row["user_id"])
-            delay_minutes = row.get("delay_minutes") or 60
-            last_promote_at = row.get("last_promote_at")
-            next_promote_at = row.get("next_promote_at")
-
-            due_at_raw = next_promote_at or last_promote_at
-            if due_at_raw is None:
-                to_run.append(user_id)
-                continue
-
-            try:
-                due_at = _parse_datetime(due_at_raw)
-                if next_promote_at is None:
-                    from datetime import timedelta
-
-                    due_at = due_at + timedelta(minutes=delay_minutes)
-            except Exception as exc:
-                logger.warning(
-                    "[CRON] Failed to parse promo timestamp for user_id=%s: %s",
-                    user_id,
-                    exc,
-                )
-                to_run.append(user_id)
-                continue
-
-            if now >= due_at:
-                to_run.append(user_id)
-
-        if not to_run:
-            return {
+        try:
+            run_async(ensure_bot_ready())
+            self.send_json(200, {
                 "ok": True,
-                "checked": len(rows),
-                "triggered": 0,
-                "errors": [],
-            }
-
-        tasks = [
-            _scheduler_service.run_promo_once_for_user(user_id, is_immediate=False)
-            for user_id in to_run
-        ]
-        import asyncio
-
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        errors = [
-            {"user_id": user_id, "error": str(result)}
-            for user_id, result in zip(to_run, results)
-            if isinstance(result, Exception)
-        ]
-
-        return {
-            "ok": True,
-            "checked": len(rows),
-            "triggered": len(to_run),
-            "errors": errors,
-            "user_ids": to_run,
-        }
-
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.error("[CRON] Promote cron failed: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail="Cron promote failed") from exc
-
-
-def _parse_datetime(value):
-    if isinstance(value, datetime):
-        parsed = value
-    else:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-
-    return parsed.astimezone(timezone.utc)
+                "message": "cron endpoint alive",
+                "bot_ready": bot is not None and dp is not None,
+            })
+        except Exception as exc:
+            log_exception("[CRON] failed", exc)
+            self.send_json(500, {
+                "ok": False,
+                "error": str(exc),
+                "type": type(exc).__name__,
+                "bot_setup_error": bot_setup_error,
+                "bot_setup_error_type": bot_setup_error_type,
+            })
