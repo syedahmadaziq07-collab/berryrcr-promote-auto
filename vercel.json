@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "echo 'Skipping Node build for Python Vercel functions'",
   "functions": {
     "api/**/*.py": {
       "maxDuration": 60,
