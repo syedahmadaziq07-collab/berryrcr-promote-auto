@@ -5,6 +5,7 @@ from aiogram.types import CallbackQuery, Message
 import database as db
 from keyboards import back_to_menu_kb
 from services import scheduler_service
+from utils.runtime import is_vercel
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -85,14 +86,23 @@ async def _do_start_promote(uid: int, send_fn):
         human_delay = f"{hours}j {mins}m" if hours > 0 else f"{mins}m"
         n_targets = len(groups)
 
-        # ── 1. Set running + daftar scheduler (scheduler TIDAK fire serta-merta) ──
+        # ── 1. Set running + daftar scheduler / Vercel mode ──
         await db.set_promo_running(uid, True)
-        scheduler_service.start_promo_job(uid, delay_minutes=delay)
 
-        logger.info(
-            "[PROMOTE] promote_loop_started — uid=%s | %d target | delay=%dm",
-            uid, n_targets, delay,
-        )
+        if is_vercel():
+            # Vercel mode: tiada APScheduler — cron /api/cron/promote kendalikan kitaran
+            logger.info(
+                "[PROMOTE] Vercel mode — uid=%s | %d target | delay=%dm | "
+                "APScheduler dilangkau, cron akan kendalikan kitaran berkala",
+                uid, n_targets, delay,
+            )
+        else:
+            # Server biasa / Northflank: guna APScheduler seperti biasa
+            scheduler_service.start_promo_job(uid, delay_minutes=delay)
+            logger.info(
+                "[PROMOTE] promote_loop_started — uid=%s | %d target | delay=%dm",
+                uid, n_targets, delay,
+            )
 
         # ── 2. Reply serta-merta untuk maklumkan user ──
         await send_fn(
@@ -107,9 +117,17 @@ async def _do_start_promote(uid: int, send_fn):
             reply_markup=back_to_menu_kb(),
         )
 
-        # ── 3. Hantar mesej pertama dalam background (tidak block reply di atas) ──
+        # ── 3. Hantar mesej pertama ──
         logger.info("[PROMOTE] uid=%s | Mencipta immediate send task...", uid)
-        asyncio.create_task(scheduler_service.run_promo_now(uid, delay_minutes=delay))
+        if is_vercel():
+            # Vercel serverless: await terus — background task tidak dijamin selesai
+            # sebelum proses dimatikan. User sudah terima reply di atas (step 2),
+            # jadi kelewatan hantar promote tidak kelihatan oleh user.
+            await scheduler_service.run_promo_once_for_user(
+                uid, is_immediate=True, delay_minutes=delay
+            )
+        else:
+            asyncio.create_task(scheduler_service.run_promo_now(uid, delay_minutes=delay))
 
 
 async def _do_stop_promote(uid: int, send_fn):
@@ -124,7 +142,11 @@ async def _do_stop_promote(uid: int, send_fn):
         return
 
     await db.set_promo_running(uid, False)
-    scheduler_service.stop_promo_job(uid)
+    if not is_vercel():
+        scheduler_service.stop_promo_job(uid)
+    else:
+        # Vercel: tiada APScheduler job — bersihkan rotation state sahaja
+        scheduler_service._promo_rotation.pop(uid, None)
 
     await send_fn(
         "⏹️ *Promote Dihentikan*\n\n"

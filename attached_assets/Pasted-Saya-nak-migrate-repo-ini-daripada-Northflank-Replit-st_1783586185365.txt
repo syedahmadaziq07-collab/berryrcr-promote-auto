@@ -1,0 +1,346 @@
+Saya nak migrate repo ini daripada Northflank/Replit-style long-running bot kepada Vercel deployment.
+
+Repo: `syedahmadaziq07-collab/berryrcr-promote-auto`
+
+Konteks penting:
+
+* Core app sebenar berada dalam folder `bot/`.
+* Sekarang bot run melalui `.replit` command: `cd bot && python main.py`.
+* `bot/main.py` sekarang guna aiogram polling dan custom `aggressive_poll()`.
+* Bot ini guna:
+
+  * aiogram 3
+  * Telethon
+  * APScheduler
+  * Supabase
+  * python-dotenv
+  * cryptg
+* Current dependencies ada di `bot/requirements.txt`.
+* Database guna Supabase melalui env:
+
+  * `SUPABASE_URL`
+  * `SUPABASE_KEY`
+* Telegram env yang diperlukan:
+
+  * `BOT_TOKEN`
+  * `API_ID`
+  * `API_HASH`
+  * `ADMIN_ID`
+* Config sekarang berada di `bot/config.py`.
+* Semua handlers dikumpul dalam `bot/handlers/__init__.py` sebagai `all_routers`.
+* Promote scheduler sekarang berada di `bot/services/scheduler_service.py`.
+
+Matlamat:
+Sediakan semua file dan perubahan supaya project boleh deploy di Vercel dengan architecture serverless yang betul.
+
+PENTING:
+Jangan cuba run `bot/main.py` di Vercel.
+Jangan gunakan polling/getUpdates di Vercel.
+Jangan gunakan infinite loop, `while True`, atau APScheduler yang bergantung kepada process hidup 24/7 dalam Vercel Function.
+Vercel serverless perlu guna webhook untuk Telegram update dan cron endpoint untuk kerja berkala.
+
+Tolong buat perubahan berikut:
+
+1. Tambah Vercel Python entrypoint
+   Buat folder/file:
+
+* `api/index.py`
+
+Dalam `api/index.py`, buat FastAPI app yang:
+
+* create `app = FastAPI()`
+* tambah root endpoint `GET /` untuk return status deployment
+* tambah endpoint `GET /api/health` untuk health check
+* tambah endpoint `POST /api/telegram/webhook` untuk terima Telegram webhook
+* validate secret header `X-Telegram-Bot-Api-Secret-Token`
+* secret dibandingkan dengan env `TELEGRAM_WEBHOOK_SECRET`
+* kalau secret salah, return 403
+* parse body sebagai Telegram Update
+* feed update kepada aiogram Dispatcher
+
+Implementation guideline:
+
+* Add repo root dan `bot/` ke `sys.path` supaya import lama seperti `import database as db`, `from config import BOT_TOKEN`, `from handlers import all_routers` masih berfungsi.
+* Instantiate `Bot(token=BOT_TOKEN)`
+* Instantiate `Dispatcher(storage=MemoryStorage())`
+* Include semua routers dari `all_routers`
+* Jangan panggil `delete_webhook()`
+* Jangan panggil `get_updates()`
+* Jangan panggil `aggressive_poll()`
+* Jangan start APScheduler global dalam webhook function kecuali logic itu dipindahkan ke cron-safe function.
+* Pastikan setiap request webhook cepat return JSON seperti `{"ok": true}`.
+
+Contoh struktur logic:
+
+```python
+from fastapi import FastAPI, Request, HTTPException
+from aiogram import Bot, Dispatcher
+from aiogram.types import Update
+from aiogram.fsm.storage.memory import MemoryStorage
+
+app = FastAPI()
+
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher(storage=MemoryStorage())
+
+for router in all_routers:
+    dp.include_router(router)
+
+@app.post("/api/telegram/webhook")
+async def telegram_webhook(request: Request):
+    secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token")
+    if secret != TELEGRAM_WEBHOOK_SECRET:
+        raise HTTPException(status_code=403, detail="Invalid webhook secret")
+
+    data = await request.json()
+    update = Update.model_validate(data, context={"bot": bot})
+    await dp.feed_update(bot, update)
+    return {"ok": True}
+```
+
+2. Tambah endpoint untuk setup webhook
+   Buat endpoint:
+
+* `POST /api/admin/set-webhook`
+
+Fungsi:
+
+* Protected dengan env `ADMIN_WEBHOOK_SETUP_SECRET`
+* Request perlu ada header `x-admin-secret`
+* Kalau salah, return 403
+* Ambil env `VERCEL_PUBLIC_URL`, contoh `https://nama-project.vercel.app`
+* Set webhook Telegram kepada:
+  `{VERCEL_PUBLIC_URL}/api/telegram/webhook`
+* Guna `bot.set_webhook(url, secret_token=TELEGRAM_WEBHOOK_SECRET, drop_pending_updates=True)`
+* Return JSON dengan webhook URL dan status ok.
+
+3. Tambah cron endpoint
+   Buat endpoint:
+
+* `GET /api/cron/promote`
+
+Tujuan:
+
+* Gantikan APScheduler 24/7.
+* Endpoint ini akan dipanggil oleh Vercel Cron.
+* Protected menggunakan header `Authorization: Bearer <CRON_SECRET>` atau check `CRON_SECRET`.
+* Kalau tiada/invalid secret, return 401.
+
+Logic:
+
+* Ambil semua promo yang `is_running=True` daripada Supabase.
+* Untuk setiap user, semak:
+
+  * ada subscription aktif
+  * ada session
+  * delay_minutes sudah cukup sejak last run
+  * jadual aktif jika ada schedule
+* Jika cukup syarat, panggil logic send promote untuk user tersebut.
+
+PENTING:
+Jangan panggil function yang akan create APScheduler job.
+Jangan panggil `start_promo_job()`.
+Jangan panggil infinite loop.
+Refactor `scheduler_service.py` supaya ada function reusable contohnya:
+
+* `async def run_promo_once_for_user(user_id: int, is_immediate: bool = False, delay_minutes: int | None = None):`
+  Function ini perlu menjalankan logic `_run_promo` sekali sahaja, tanpa bergantung pada scheduler.
+  Kemudian:
+* webhook handler `Mula Promote` boleh set DB `is_running=True`, kemudian trigger immediate send sekali sahaja.
+* cron endpoint akan scan running promos dan call `run_promo_once_for_user`.
+
+4. Tambah field database untuk cron tracking
+   Semak sama ada `promo_settings` ada field untuk last run.
+   Kalau belum ada, update SQL migration:
+
+* Tambah column `last_promote_at TIMESTAMPTZ`
+* Tambah column `next_promote_at TIMESTAMPTZ` jika perlu
+
+Update `bot/setup_tables.sql`:
+
+```sql
+ALTER TABLE promo_settings ADD COLUMN IF NOT EXISTS last_promote_at TIMESTAMPTZ;
+ALTER TABLE promo_settings ADD COLUMN IF NOT EXISTS next_promote_at TIMESTAMPTZ;
+```
+
+Dalam cron endpoint:
+
+* jangan hantar setiap kali cron trigger kalau belum cukup delay.
+* kira berdasarkan `last_promote_at + delay_minutes`.
+* selepas berjaya run, update `last_promote_at = now()` dan `next_promote_at`.
+
+5. Tambah `requirements.txt` di root
+   Vercel baca dependencies dari root project.
+   Buat `requirements.txt` di root, minimum:
+
+```txt
+fastapi
+aiogram==3.13.1
+telethon==1.36.0
+APScheduler==3.10.4
+python-dotenv==1.0.1
+supabase>=2.0.0
+cryptg==0.4.0
+pytz
+```
+
+Kalau boleh, sync dengan `bot/requirements.txt`, tapi pastikan FastAPI ditambah.
+
+6. Tambah `vercel.json`
+   Buat `vercel.json` root project.
+
+Isi cadangan:
+
+```json
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/**/*.py": {
+      "maxDuration": 60,
+      "excludeFiles": "{artifacts/**,lib/**,node_modules/**,.git/**,**/__pycache__/**,**/*.pyc}"
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/cron/promote",
+      "schedule": "*/5 * * * *"
+    }
+  ]
+}
+```
+
+Nota:
+
+* Cron Vercel guna UTC.
+* Cron setiap 5 minit sudah cukup sebab `MIN_DELAY_MINUTES` dalam config ialah 5.
+* Jangan buat kurang daripada 5 minit.
+
+7. Tambah `.vercelignore`
+   Buat `.vercelignore` supaya bundle Python tak terlalu besar:
+
+```txt
+node_modules
+.pnpm-store
+artifacts
+lib
+scripts
+dist
+.git
+__pycache__
+*.pyc
+.env
+sessions
+media
+*.session
+fsm_storage.db
+```
+
+Tapi jangan ignore folder `bot/` dan `api/`.
+
+8. Jangan commit secrets
+   Pastikan tidak tambah `.env` ke repo.
+   Pastikan secrets hanya melalui Vercel Environment Variables.
+
+Senarai env yang perlu wujud di Vercel:
+
+```txt
+BOT_TOKEN=
+API_ID=
+API_HASH=
+ADMIN_ID=
+SUPABASE_URL=
+SUPABASE_KEY=
+TELEGRAM_WEBHOOK_SECRET=
+ADMIN_WEBHOOK_SETUP_SECRET=
+CRON_SECRET=
+VERCEL_PUBLIC_URL=
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=
+SMTP_PASSWORD=
+SMTP_FROM=
+```
+
+Kalau code email service guna nama env lain, ikut nama env sedia ada dalam repo.
+
+9. Update handler start promote
+   Dalam `bot/handlers/promote.py`:
+
+* Jangan panggil `scheduler_service.start_promo_job()` bila environment `VERCEL=1` atau bila app run di Vercel.
+* Untuk Vercel mode:
+
+  * set `is_running=True`
+  * run immediate promote sekali dengan `run_promo_once_for_user`
+  * biar future promote dikendalikan oleh `/api/cron/promote`
+* Untuk non-Vercel/local mode, behavior lama boleh dikekalkan.
+
+10. Tambah helper environment detection
+    Buat helper function, contoh dalam `bot/utils/runtime.py`:
+
+```python
+import os
+
+def is_vercel() -> bool:
+    return os.getenv("VERCEL") == "1" or bool(os.getenv("VERCEL_URL"))
+```
+
+Gunakan ini untuk elak start scheduler/polling logic di Vercel.
+
+11. Pastikan import tidak pecah
+    Kerana banyak file dalam `bot/` guna import style lama seperti:
+
+```python
+import database as db
+from config import ...
+from services import ...
+```
+
+Jangan ubah semua import secara besar-besaran kalau tidak perlu.
+Dalam `api/index.py`, tambah path:
+
+```python
+ROOT_DIR = Path(__file__).resolve().parents[1]
+BOT_DIR = ROOT_DIR / "bot"
+sys.path.insert(0, str(ROOT_DIR))
+sys.path.insert(0, str(BOT_DIR))
+```
+
+12. Tambah README deploy Vercel
+    Buat file `VERCEL_DEPLOY.md` yang terangkan:
+
+* Vercel tidak run polling.
+* Bot sekarang guna webhook.
+* Step deploy:
+
+  1. Import repo ke Vercel
+  2. Set Root Directory kepada repo root
+  3. Add Environment Variables
+  4. Deploy
+  5. Buka endpoint `/api/health`
+  6. Call `/api/admin/set-webhook` dengan header `x-admin-secret`
+  7. Test `/start` di Telegram
+* Cara verify webhook:
+
+  * call Telegram getWebhookInfo
+* Cara rollback:
+
+  * kalau nak balik Northflank, unset webhook dan run polling semula.
+
+13. Jangan pecahkan current local mode
+    Pastikan `bot/main.py` masih boleh run di server biasa/Northflank/local.
+    Vercel mode hanya melalui `api/index.py`.
+
+14. Security dan anti-spam guardrail
+    Jangan tambah feature scrape random group.
+    Jangan auto join group.
+    Pastikan bot hanya hantar ke group/channel yang user pilih sendiri.
+    Kekalkan minimum delay 5 minit.
+    Kekalkan safe mode untuk FloodWait/PeerFlood.
+
+15. Akhir sekali
+    Selepas perubahan:
+
+* Jalankan type/lint basic untuk Python kalau ada.
+* Semak semua imports.
+* Berikan ringkasan file yang ditambah/diubah.
+* Berikan arahan deploy Vercel yang jelas.

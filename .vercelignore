@@ -1,0 +1,14 @@
+node_modules
+.pnpm-store
+artifacts
+lib
+scripts
+dist
+.git
+__pycache__
+*.pyc
+.env
+sessions
+media
+*.session
+fsm_storage.db

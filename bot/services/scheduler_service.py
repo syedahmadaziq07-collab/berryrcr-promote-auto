@@ -266,6 +266,56 @@ async def run_promo_now(user_id: int, delay_minutes: int = MIN_DELAY_MINUTES):
     logger.info("[PROMO] ═══ IMMEDIATE SEND selesai — uid=%s ═══", user_id)
 
 
+async def run_promo_once_for_user(
+    user_id: int,
+    is_immediate: bool = False,
+    delay_minutes: int | None = None,
+):
+    """
+    Jalankan promote sekali untuk user — untuk Vercel cron endpoint.
+
+    Tidak bergantung kepada APScheduler atau process hidup 24/7.
+    Selepas berjaya, update last_promote_at dan next_promote_at dalam DB
+    supaya cron endpoint boleh kira bila patut run seterusnya.
+
+    Boleh digunakan dari:
+      - /api/cron/promote (kitaran berkala, is_immediate=False)
+      - webhook handler Mula Promote (hantar pertama, is_immediate=True)
+    """
+    label = "IMMEDIATE (Vercel)" if is_immediate else "CRON (Vercel)"
+    logger.info("[PROMO] ═══ %s dimulakan — uid=%s ═══", label, user_id)
+
+    try:
+        await _run_promo(user_id, is_immediate=is_immediate, delay_minutes=delay_minutes)
+    finally:
+        # Update last_promote_at selepas run (sama ada berjaya atau tidak)
+        # supaya cron tidak trigger semula terlalu awal
+        try:
+            from services.supabase_service import get_client as _get_client
+            _client = await _get_client()
+            _now = datetime.now(pytz.UTC)
+
+            # Ambil delay_minutes dari settings jika tidak dibekalkan
+            _dm = delay_minutes
+            if _dm is None:
+                _settings = await db.get_promo_settings(user_id)
+                _dm = (_settings.get("delay_minutes") if _settings else None) or MIN_DELAY_MINUTES
+
+            _next_at = _now + __import__("datetime").timedelta(minutes=_dm)
+            await _client.table("promo_settings").update({
+                "last_promote_at": _now.isoformat(),
+                "next_promote_at": _next_at.isoformat(),
+            }).eq("user_id", user_id).execute()
+            logger.info(
+                "[PROMO] last_promote_at dikemaskini — uid=%s | next_promote_at=%s",
+                user_id, _next_at.isoformat(),
+            )
+        except Exception as _e:
+            logger.warning("[PROMO] Gagal update last_promote_at uid=%s: %s", user_id, _e)
+
+    logger.info("[PROMO] ═══ %s selesai — uid=%s ═══", label, user_id)
+
+
 def stop_promo_job(user_id: int):
     job_id = get_job_id(user_id)
     if scheduler.get_job(job_id):

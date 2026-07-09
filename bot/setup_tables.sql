@@ -312,6 +312,14 @@ EXCEPTION WHEN OTHERS THEN
 END;
 $$;
 
+-- ─────────────────────────────────────────────
+-- MIGRATION: Tambah column cron tracking ke promo_settings
+-- Diperlukan untuk Vercel cron endpoint (/api/cron/promote)
+-- supaya ia boleh kira bila patut trigger promote seterusnya.
+-- ─────────────────────────────────────────────
+ALTER TABLE promo_settings ADD COLUMN IF NOT EXISTS last_promote_at TIMESTAMPTZ;
+ALTER TABLE promo_settings ADD COLUMN IF NOT EXISTS next_promote_at TIMESTAMPTZ;
+
 -- ============================================================
 -- SELESAI — Semua table, column, index dan fungsi RPC
 -- telah berjaya dicipta / dikemaskini
