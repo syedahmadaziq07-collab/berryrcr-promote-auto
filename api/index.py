@@ -21,6 +21,10 @@ scheduler_service = None
 update_model = None
 bot_setup_error = None
 bot_setup_error_type = None
+dispatcher_instance = None
+update_cls_global = None
+scheduler_module_global = None
+dispatcher_setup_error = None
 
 
 def utc_now():
@@ -45,56 +49,76 @@ class BotSetupError(Exception):
     pass
 
 
-async def build_bot_runtime():
-    global bot, dp, scheduler_service, update_model
+def load_local_env():
+    from dotenv import load_dotenv
+
+    load_dotenv(ROOT_DIR / ".env")
+    load_dotenv(BOT_DIR / ".env")
+
+
+async def build_bot_only():
     global bot_setup_error, bot_setup_error_type
 
     bot_instance = None
     try:
         import asyncio
-        from dotenv import load_dotenv
 
         await asyncio.sleep(0)
-        load_dotenv(ROOT_DIR / ".env")
-        load_dotenv(BOT_DIR / ".env")
+        load_local_env()
 
-        from aiogram import Bot, Dispatcher
-        from aiogram.fsm.storage.memory import MemoryStorage
-        from aiogram.types import Update
+        from aiogram import Bot
         from config import BOT_TOKEN
-        from handlers import all_routers
-        from services import scheduler_service as scheduler_module
 
         if not BOT_TOKEN:
             raise RuntimeError("BOT_TOKEN is not configured")
 
         bot_instance = Bot(token=BOT_TOKEN)
+        bot_setup_error = None
+        bot_setup_error_type = None
+        return bot_instance
+
+    except Exception as exc:
+        if bot_instance is not None:
+            await close_bot_runtime(bot_instance)
+        bot_setup_error = str(exc)
+        bot_setup_error_type = type(exc).__name__
+        log_exception("[BOT_SETUP] failed", exc)
+        raise BotSetupError(f"{bot_setup_error_type}: {bot_setup_error}") from exc
+
+
+def get_dispatcher_runtime():
+    global dispatcher_instance, update_cls_global, scheduler_module_global
+    global dispatcher_setup_error
+
+    if dispatcher_instance is not None:
+        return dispatcher_instance, update_cls_global, scheduler_module_global
+
+    try:
+        from aiogram import Dispatcher
+        from aiogram.fsm.storage.memory import MemoryStorage
+        from aiogram.types import Update
+        from handlers import all_routers
+        from services import scheduler_service as scheduler_module
+
         dispatcher = Dispatcher(storage=MemoryStorage())
 
         for router in all_routers:
             dispatcher.include_router(router)
 
-        scheduler_module.set_bot(bot_instance)
+        dispatcher_instance = dispatcher
+        update_cls_global = Update
+        scheduler_module_global = scheduler_module
+        dispatcher_setup_error = None
 
-        bot = None
-        dp = None
-        scheduler_service = scheduler_module
-        update_model = None
-        bot_setup_error = None
-        bot_setup_error_type = None
-        return bot_instance, dispatcher, scheduler_module, Update
+        return dispatcher_instance, update_cls_global, scheduler_module_global
 
     except Exception as exc:
-        if bot_instance is not None:
-            await close_bot_runtime(bot_instance)
-        bot = None
-        dp = None
-        scheduler_service = None
-        update_model = None
-        bot_setup_error = str(exc)
-        bot_setup_error_type = type(exc).__name__
-        log_exception("[BOT_SETUP] failed", exc)
-        raise BotSetupError(f"{bot_setup_error_type}: {bot_setup_error}") from exc
+        dispatcher_instance = None
+        update_cls_global = None
+        scheduler_module_global = None
+        dispatcher_setup_error = f"{type(exc).__name__}: {exc}"
+        log_exception("[DISPATCHER_SETUP] failed", exc)
+        raise
 
 
 async def close_bot_runtime(bot_instance):
@@ -105,11 +129,13 @@ async def close_bot_runtime(bot_instance):
 
 
 async def debug_bot_setup_async():
-    bot_instance, dispatcher, scheduler_module, update_cls = await build_bot_runtime()
+    bot_instance = await build_bot_only()
     try:
+        me = await bot_instance.get_me()
         return {
             "ok": True,
             "bot_ready": True,
+            "bot_username": me.username,
             "error": None,
             "type": None,
         }
@@ -118,7 +144,7 @@ async def debug_bot_setup_async():
 
 
 async def set_webhook_async():
-    bot_instance, dispatcher, scheduler_module, update_cls = await build_bot_runtime()
+    bot_instance = await build_bot_only()
     try:
         public_url = env("VERCEL_PUBLIC_URL").rstrip("/")
         if not public_url:
@@ -140,16 +166,20 @@ async def set_webhook_async():
 
 
 async def process_telegram_update_async(data):
-    bot_instance, dispatcher, scheduler_module, update_cls = await build_bot_runtime()
+    bot_instance = await build_bot_only()
     try:
+        dispatcher, update_cls, scheduler_module = get_dispatcher_runtime()
+        scheduler_module.set_bot(bot_instance)
+
         update = update_cls.model_validate(data, context={"bot": bot_instance})
         await dispatcher.feed_update(bot_instance, update)
+        return {"ok": True}
     finally:
         await close_bot_runtime(bot_instance)
 
 
 async def cron_promote_async():
-    bot_instance, dispatcher, scheduler_module, update_cls = await build_bot_runtime()
+    bot_instance = await build_bot_only()
     try:
         return {
             "ok": True,
@@ -313,8 +343,8 @@ class handler(BaseHTTPRequestHandler):
 
         try:
             data = self.read_json_body()
-            run_async(process_telegram_update_async(data))
-            self.send_json(200, {"ok": True})
+            result = run_async(process_telegram_update_async(data))
+            self.send_json(200, result)
 
         except Exception as exc:
             log_exception("[WEBHOOK] update failed", exc)
@@ -324,6 +354,7 @@ class handler(BaseHTTPRequestHandler):
                 "type": type(exc).__name__,
                 "bot_setup_error": bot_setup_error,
                 "bot_setup_error_type": bot_setup_error_type,
+                "dispatcher_setup_error": dispatcher_setup_error,
             })
 
     def handle_cron_promote(self):
