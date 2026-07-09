@@ -8,7 +8,7 @@ dependencies or environment variables are broken.
 import logging
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -33,6 +33,7 @@ dp = None
 _scheduler_service = None
 _bot_setup_lock = None
 bot_setup_error = None
+bot_setup_error_type = None
 
 
 def _utc_now():
@@ -66,7 +67,7 @@ def load_local_env():
 
 async def ensure_bot_ready():
     """Lazy-load aiogram, handlers, config, scheduler, Telethon/Supabase chain."""
-    global bot, dp, _scheduler_service, bot_setup_error
+    global bot, dp, _scheduler_service, bot_setup_error, bot_setup_error_type
 
     if bot is not None and dp is not None:
         return
@@ -99,6 +100,7 @@ async def ensure_bot_ready():
             dp = dispatcher
             _scheduler_service = scheduler_service
             bot_setup_error = None
+            bot_setup_error_type = None
             logger.info("[STARTUP] Bot setup completed for webhook mode")
 
         except Exception as exc:
@@ -106,8 +108,12 @@ async def ensure_bot_ready():
             dp = None
             _scheduler_service = None
             bot_setup_error = str(exc)
+            bot_setup_error_type = type(exc).__name__
             logger.error("[STARTUP] Bot setup failed: %s", exc, exc_info=True)
-            raise HTTPException(status_code=500, detail="Bot setup failed") from exc
+            raise HTTPException(
+                status_code=500,
+                detail=f"Bot setup failed: {bot_setup_error_type}: {bot_setup_error}",
+            ) from exc
 
 
 def _check_cron_secret(request: Request):
@@ -120,6 +126,15 @@ def _check_cron_secret(request: Request):
 
     if auth_header != f"Bearer {expected}" and query_secret != expected:
         raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+def _check_admin_secret(request: Request):
+    expected = _env("ADMIN_WEBHOOK_SETUP_SECRET")
+    supplied = request.headers.get("x-admin-secret", "")
+    query_secret = request.query_params.get("secret", "")
+
+    if not expected or (supplied != expected and query_secret != expected):
+        raise HTTPException(status_code=403, detail="Invalid admin secret")
 
 
 @app.get("/")
@@ -146,6 +161,36 @@ async def health():
         "bot_setup_error": bot_setup_error,
         "timestamp": _utc_now(),
     }
+
+
+@app.get("/api/debug/bot-setup")
+async def debug_bot_setup(request: Request):
+    _check_admin_secret(request)
+
+    try:
+        await ensure_bot_ready()
+        return {
+            "ok": True,
+            "bot_ready": bot is not None and dp is not None,
+            "error": None,
+            "type": None,
+        }
+    except HTTPException as exc:
+        logger.error("[DEBUG] Bot setup debug failed: %s", exc.detail, exc_info=True)
+        return {
+            "ok": False,
+            "bot_ready": False,
+            "error": bot_setup_error or str(exc.detail),
+            "type": bot_setup_error_type or type(exc).__name__,
+        }
+    except Exception as exc:
+        logger.error("[DEBUG] Bot setup debug failed: %s", exc, exc_info=True)
+        return {
+            "ok": False,
+            "bot_ready": False,
+            "error": str(exc),
+            "type": type(exc).__name__,
+        }
 
 
 @app.post("/api/admin/set-webhook")
@@ -231,6 +276,8 @@ async def cron_promote(request: Request):
             try:
                 due_at = _parse_datetime(due_at_raw)
                 if next_promote_at is None:
+                    from datetime import timedelta
+
                     due_at = due_at + timedelta(minutes=delay_minutes)
             except Exception as exc:
                 logger.warning(
