@@ -119,6 +119,33 @@ ALTER TABLE promo_settings ADD COLUMN IF NOT EXISTS next_promote_at TIMESTAMPTZ;
 
 ---
 
+## Using UptimeRobot Instead of Vercel Cron
+
+Vercel Hobby plan hanya benarkan cron sekali sehari. Guna UptimeRobot sebagai pengganti:
+
+1. Log masuk ke [uptimerobot.com](https://uptimerobot.com) dan buat monitor baru
+2. **Monitor Type**: HTTP(s)
+3. **Friendly Name**: Promote Auto Cron
+4. **URL**:
+   ```
+   https://nama-project.vercel.app/api/cron/promote?secret=CRON_SECRET_ANDA
+   ```
+   Gantikan `CRON_SECRET_ANDA` dengan nilai sebenar dari Vercel Environment Variables.
+5. **Monitoring Interval**: 5 minutes
+6. **Expected HTTP Status**: 200
+
+> ⚠️ **Jangan share URL ini** — ia mengandungi secret dalam query string.
+> Tukar `CRON_SECRET` dan URL monitor jika URL bocor.
+
+### Cara alternatif (dengan header — untuk tools yang sokong custom headers)
+
+```
+GET https://nama-project.vercel.app/api/cron/promote
+Authorization: Bearer <CRON_SECRET>
+```
+
+---
+
 ## Bagaimana Cron Berfungsi
 
 1. Vercel memanggil `GET /api/cron/promote` setiap **5 minit** (UTC)

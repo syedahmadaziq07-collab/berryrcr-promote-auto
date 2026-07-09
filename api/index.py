@@ -143,15 +143,21 @@ async def set_webhook(request: Request):
 @app.get("/api/cron/promote")
 async def cron_promote(request: Request):
     # Fail-closed: CRON_SECRET mesti dikonfigurasi
-    if not CRON_SECRET:
+    expected = CRON_SECRET.strip()
+    if not expected:
         logger.error("[CRON] CRON_SECRET tidak dikonfigurasi — tolak semua request")
-        raise HTTPException(status_code=500, detail="Cron secret not configured")
+        raise HTTPException(status_code=500, detail="CRON_SECRET not configured")
 
-    # Auth — Vercel menghantar header Authorization: Bearer <CRON_SECRET>
-    auth_header = request.headers.get("Authorization", "")
-    cron_secret_from_header = auth_header.removeprefix("Bearer ").strip()
+    # Auth — sokong dua cara:
+    #   Cara A: Authorization: Bearer <CRON_SECRET>  (Vercel Cron / curl)
+    #   Cara B: ?secret=<CRON_SECRET>                (UptimeRobot monitor URL)
+    auth_header = request.headers.get("authorization", "")
+    query_secret = request.query_params.get("secret", "")
 
-    if cron_secret_from_header != CRON_SECRET:
+    valid_header = auth_header == f"Bearer {expected}"
+    valid_query = query_secret == expected
+
+    if not (valid_header or valid_query):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
     logger.info("[CRON] /api/cron/promote dimulakan")
