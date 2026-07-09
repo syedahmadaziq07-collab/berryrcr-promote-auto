@@ -3,7 +3,7 @@ Vercel Python entrypoint — api/index.py
 
 Architecture:
   - Telegram updates diterima melalui POST /api/telegram/webhook (webhook mode)
-  - Promote berkala dikendalikan oleh GET /api/cron/promote (Vercel Cron, setiap 5 minit)
+  - Promote berkala dikendalikan oleh GET /api/cron/promote (UptimeRobot/cron, setiap 5 minit)
   - bot/main.py masih boleh run secara berasingan untuk server biasa / Northflank
 
 PENTING:
@@ -21,6 +21,12 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, Request, HTTPException
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
+
 # ── Path setup — supaya import lama dari bot/ masih berfungsi ──────────────
 ROOT_DIR = Path(__file__).resolve().parents[1]
 BOT_DIR = ROOT_DIR / "bot"
@@ -28,43 +34,65 @@ sys.path.insert(0, str(ROOT_DIR))
 sys.path.insert(0, str(BOT_DIR))
 
 # ── Load .env jika ada (development local) ─────────────────────────────────
-from dotenv import load_dotenv
-load_dotenv(BOT_DIR / ".env")
-load_dotenv(ROOT_DIR / ".env")
+try:
+    from dotenv import load_dotenv
+    load_dotenv(BOT_DIR / ".env")
+    load_dotenv(ROOT_DIR / ".env")
+except Exception as _e:
+    logger.warning("[STARTUP] dotenv load gagal: %s", _e)
 
-# ── Import bot modules selepas path setup ──────────────────────────────────
-from config import BOT_TOKEN
-from handlers import all_routers
-from services import scheduler_service
-
-from aiogram import Bot, Dispatcher
-from aiogram.types import Update
-from aiogram.fsm.storage.memory import MemoryStorage
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-)
-logger = logging.getLogger(__name__)
-
-# ── Env secrets ───────────────────────────────────────────────────────────
+# ── Env secrets (baca awal — sebelum bot import, supaya health boleh reply) ─
 TELEGRAM_WEBHOOK_SECRET: str = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
 ADMIN_WEBHOOK_SETUP_SECRET: str = os.getenv("ADMIN_WEBHOOK_SETUP_SECRET", "")
 CRON_SECRET: str = os.getenv("CRON_SECRET", "")
 VERCEL_PUBLIC_URL: str = os.getenv("VERCEL_PUBLIC_URL", "").rstrip("/")
 
-# ── Aiogram setup ─────────────────────────────────────────────────────────
-bot = Bot(token=BOT_TOKEN)
-dp = Dispatcher(storage=MemoryStorage())
+# ── Bot setup — wrapped supaya startup error tidak crash keseluruhan function ─
+bot = None
+dp = None
+scheduler_service = None
+_bot_ready = False
+_bot_error: str = ""
 
-for router in all_routers:
-    dp.include_router(router)
+try:
+    from config import BOT_TOKEN
+    from handlers import all_routers
+    from services import scheduler_service as _svc
 
-# Pasang bot instance ke scheduler_service supaya _notify_user berfungsi
-scheduler_service.set_bot(bot)
+    from aiogram import Bot, Dispatcher
+    from aiogram.types import Update
+    from aiogram.fsm.storage.memory import MemoryStorage
+
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN tidak dikonfigurasi dalam environment variables")
+
+    bot = Bot(token=BOT_TOKEN)
+    dp = Dispatcher(storage=MemoryStorage())
+
+    for router in all_routers:
+        dp.include_router(router)
+
+    scheduler_service = _svc
+    scheduler_service.set_bot(bot)
+
+    _bot_ready = True
+    logger.info("[STARTUP] Bot setup berjaya — aiogram + handlers loaded")
+
+except Exception as _startup_err:
+    _bot_error = str(_startup_err)
+    logger.error("[STARTUP] Bot setup GAGAL: %s", _startup_err, exc_info=True)
 
 # ── FastAPI app ───────────────────────────────────────────────────────────
 app = FastAPI(title="Promote Auto — Vercel Webhook")
+
+
+def _require_bot_ready():
+    """Raise 503 jika bot belum ready — guna dalam endpoints yang perlukan bot."""
+    if not _bot_ready:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Bot not ready: {_bot_error or 'unknown startup error'}",
+        )
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -76,16 +104,23 @@ async def root():
         "status": "ok",
         "app": "Promote Auto by @berryrcr",
         "mode": "vercel-webhook",
-        "docs": "/docs",
+        "bot_ready": _bot_ready,
     }
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# GET /api/health  — Health check
+# GET /api/health  — Health check (sentiasa 200 walaupun bot gagal setup)
 # ─────────────────────────────────────────────────────────────────────────
 @app.get("/api/health")
 async def health():
-    return {"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()}
+    payload: dict = {
+        "status": "healthy",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "bot_ready": _bot_ready,
+    }
+    if not _bot_ready and _bot_error:
+        payload["error"] = _bot_error
+    return payload
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -93,9 +128,11 @@ async def health():
 # ─────────────────────────────────────────────────────────────────────────
 @app.post("/api/telegram/webhook")
 async def telegram_webhook(request: Request):
+    _require_bot_ready()
+
     # Fail-closed: TELEGRAM_WEBHOOK_SECRET mesti dikonfigurasi
     if not TELEGRAM_WEBHOOK_SECRET:
-        logger.error("[WEBHOOK] TELEGRAM_WEBHOOK_SECRET tidak dikonfigurasi — tolak semua request")
+        logger.error("[WEBHOOK] TELEGRAM_WEBHOOK_SECRET tidak dikonfigurasi")
         raise HTTPException(status_code=500, detail="Webhook secret not configured")
 
     secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
@@ -104,7 +141,9 @@ async def telegram_webhook(request: Request):
         raise HTTPException(status_code=403, detail="Invalid webhook secret")
 
     data = await request.json()
-    update = Update.model_validate(data, context={"bot": bot})
+
+    from aiogram.types import Update as _Update
+    update = _Update.model_validate(data, context={"bot": bot})
     await dp.feed_update(bot, update)
     return {"ok": True}
 
@@ -114,7 +153,8 @@ async def telegram_webhook(request: Request):
 # ─────────────────────────────────────────────────────────────────────────
 @app.post("/api/admin/set-webhook")
 async def set_webhook(request: Request):
-    # Auth
+    _require_bot_ready()
+
     admin_secret = request.headers.get("x-admin-secret", "")
     if not ADMIN_WEBHOOK_SETUP_SECRET or admin_secret != ADMIN_WEBHOOK_SETUP_SECRET:
         raise HTTPException(status_code=403, detail="Invalid admin secret")
@@ -138,18 +178,20 @@ async def set_webhook(request: Request):
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# GET /api/cron/promote  — Vercel Cron: jalankan promote untuk semua user
+# GET /api/cron/promote  — Jalankan promote untuk semua user (UptimeRobot/cron)
 # ─────────────────────────────────────────────────────────────────────────
 @app.get("/api/cron/promote")
 async def cron_promote(request: Request):
+    _require_bot_ready()
+
     # Fail-closed: CRON_SECRET mesti dikonfigurasi
     expected = CRON_SECRET.strip()
     if not expected:
-        logger.error("[CRON] CRON_SECRET tidak dikonfigurasi — tolak semua request")
+        logger.error("[CRON] CRON_SECRET tidak dikonfigurasi")
         raise HTTPException(status_code=500, detail="CRON_SECRET not configured")
 
     # Auth — sokong dua cara:
-    #   Cara A: Authorization: Bearer <CRON_SECRET>  (Vercel Cron / curl)
+    #   Cara A: Authorization: Bearer <CRON_SECRET>  (header)
     #   Cara B: ?secret=<CRON_SECRET>                (UptimeRobot monitor URL)
     auth_header = request.headers.get("authorization", "")
     query_secret = request.query_params.get("secret", "")
@@ -186,12 +228,10 @@ async def cron_promote(request: Request):
             last_promote_at = row.get("last_promote_at")
 
             if last_promote_at is None:
-                # Belum pernah run — trigger sekarang
                 to_run.append(uid)
                 logger.info("[CRON] uid=%s: last_promote_at=None → trigger", uid)
                 continue
 
-            # Parse last_promote_at
             try:
                 if isinstance(last_promote_at, str):
                     last_dt = datetime.fromisoformat(last_promote_at.replace("Z", "+00:00"))
@@ -203,15 +243,9 @@ async def cron_promote(request: Request):
                 next_due = last_dt + timedelta(minutes=delay_minutes)
                 if now >= next_due:
                     to_run.append(uid)
-                    logger.info(
-                        "[CRON] uid=%s: next_due=%s ≤ now → trigger",
-                        uid, next_due.isoformat(),
-                    )
+                    logger.info("[CRON] uid=%s: next_due=%s ≤ now → trigger", uid, next_due.isoformat())
                 else:
-                    logger.info(
-                        "[CRON] uid=%s: next_due=%s > now → skip",
-                        uid, next_due.isoformat(),
-                    )
+                    logger.info("[CRON] uid=%s: next_due=%s > now → skip", uid, next_due.isoformat())
             except Exception as e:
                 logger.warning("[CRON] uid=%s: gagal parse last_promote_at: %s — trigger anyway", uid, e)
                 to_run.append(uid)
@@ -221,7 +255,6 @@ async def cron_promote(request: Request):
 
         logger.info("[CRON] Akan trigger %d promo: %s", len(to_run), to_run)
 
-        # Jalankan semua promo secara serentak
         tasks = [
             scheduler_service.run_promo_once_for_user(uid, is_immediate=False)
             for uid in to_run

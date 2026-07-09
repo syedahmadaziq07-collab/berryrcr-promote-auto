@@ -1,24 +1,45 @@
+import logging
 import os
 from pathlib import Path
+
+_logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).parent
 
 BOT_TOKEN: str = os.getenv("BOT_TOKEN", "")
 API_ID: int = int(os.getenv("API_ID", "0"))
 API_HASH: str = os.getenv("API_HASH", "")
+
+# ADMIN_ID — wajib untuk server biasa, optional untuk Vercel health check
 _admin_id = os.getenv("ADMIN_ID")
-if not _admin_id:
-    raise ValueError("ADMIN_ID environment variable is missing or empty!")
-ADMIN_ID: int = int(_admin_id)
+if _admin_id:
+    ADMIN_ID: int = int(_admin_id)
+else:
+    # Jangan crash masa import — biar endpoint caller semak keperluan ini
+    _logger.warning(
+        "[CONFIG] ADMIN_ID tidak dikonfigurasi. "
+        "Bot functions memerlukan ADMIN_ID untuk berfungsi penuh."
+    )
+    ADMIN_ID = 0
 
 SUPABASE_URL: str = os.getenv("SUPABASE_URL", "")
 SUPABASE_KEY: str = os.getenv("SUPABASE_KEY", "")
 
-SESSIONS_DIR = BASE_DIR / "sessions"
-MEDIA_DIR = BASE_DIR / "media"
+# Vercel serverless: project directory bukan writable — guna /tmp
+_is_vercel = os.getenv("VERCEL") == "1" or bool(os.getenv("VERCEL_URL"))
+
+if _is_vercel:
+    SESSIONS_DIR = Path("/tmp") / "sessions"
+    MEDIA_DIR = Path("/tmp") / "media"
+else:
+    SESSIONS_DIR = BASE_DIR / "sessions"
+    MEDIA_DIR = BASE_DIR / "media"
 
 for _d in (SESSIONS_DIR, MEDIA_DIR):
-    _d.mkdir(exist_ok=True)
+    try:
+        _d.mkdir(parents=True, exist_ok=True)
+    except Exception as _e:
+        _logger.warning("[CONFIG] Gagal buat folder %s: %s", _d, _e)
 
 COIN_PLANS = {
     "PLUS": {
