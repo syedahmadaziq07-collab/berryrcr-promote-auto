@@ -244,7 +244,7 @@ def tetapan_kb() -> InlineKeyboardMarkup:
 # BUAT USERBOT — Inline Keyboard
 # ─────────────────────────────────────────────
 
-def buat_userbot_kb(has_userbot: bool, has_plan: bool, has_session: bool = False) -> InlineKeyboardMarkup:
+def buat_userbot_kb(has_userbot: bool, has_plan: bool, has_session: bool = False, identity_verified: bool = False) -> InlineKeyboardMarkup:
     buttons = []
     if not has_userbot:
         buttons.append([
@@ -259,6 +259,8 @@ def buat_userbot_kb(has_userbot: bool, has_plan: bool, has_session: bool = False
             buttons.append([
                 InlineKeyboardButton(text="🔌 Putuskan Sambungan", callback_data="disconnect_account"),
             ])
+        if identity_verified and not has_session:
+            buttons.append([InlineKeyboardButton(text="Padam pengesahan identiti", callback_data="disconnect_account")])
         if not has_plan:
             buttons.append([
                 InlineKeyboardButton(text="⭐ PLUS",    callback_data="activate_plus"),
