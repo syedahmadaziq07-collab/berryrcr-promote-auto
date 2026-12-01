@@ -13,11 +13,5 @@
       "maxDuration": 60,
       "excludeFiles": "{artifacts/**,lib/**,node_modules/**,.git/**,**/__pycache__/**,**/*.pyc}"
     }
-  },
-  "crons": [
-    {
-      "path": "/api/cron/promote",
-      "schedule": "0 1 * * *"
-    }
-  ]
+  }
 }

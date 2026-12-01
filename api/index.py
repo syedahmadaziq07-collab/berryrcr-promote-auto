@@ -189,17 +189,17 @@ async def database_health_async():
         client = await get_client()
         await client.table("bot_users").select("id").limit(1).execute()
         await client.table("bot_fsm_state").select("state").limit(1).execute()
-        await client.table("authorized_channel_posts").select("enabled").limit(1).execute()
 
 
 async def cron_promote_async():
     bot_instance = await build_bot_only()
     try:
-        from services.supabase_service import request_client_scope
-        from services.authorized_publish import daily_publish
-        async with request_client_scope():
-            result = await daily_publish(bot_instance)
-        return {"ok": True, "authorized_channel_pilot": True, "result": result}
+        return {
+            "ok": True,
+            "message": "Promotion worker disabled during maintenance",
+            "promotion_enabled": False,
+            "bot_ready": True,
+        }
     finally:
         await close_bot_runtime(bot_instance)
 
@@ -285,7 +285,6 @@ class handler(BaseHTTPRequestHandler):
                     "persistent_fsm": True,
                     "customer_payments_enabled": False,
                     "promotion_enabled": False,
-                    "authorized_channel_pilot": True,
                     "timestamp": utc_now(),
                 })
             except Exception as exc:

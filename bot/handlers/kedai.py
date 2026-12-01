@@ -227,7 +227,8 @@ async def msg_topup(message: Message, state: FSMContext, bot: Bot):
         if order:
             await _show_open_order(message, bot, order, state)
         else:
-            await message.answer(_reload_catalog_text(), reply_markup=kedai_menu_kb())
+            await state.clear()
+            await message.answer(_reload_catalog_text(), reply_markup=topup_packages_inline_kb())
     except Exception:
         logger.exception("Reload lookup failed")
         await message.answer("Ralat semakan pesanan. Sila hubungi admin.")
@@ -236,7 +237,21 @@ async def msg_topup(message: Message, state: FSMContext, bot: Bot):
 @router.callback_query(F.data.startswith("topup_pkg:"))
 async def cb_topup_pkg(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
-    await callback.message.answer(_reload_catalog_text(), reply_markup=kedai_menu_kb())
+    try:
+        _, coins_raw, _ = callback.data.split(":")
+        coins = int(coins_raw)
+        pkg = next(p for p in COIN_TOPUP_PACKAGES if p["coins"] == coins)
+    except (ValueError, StopIteration):
+        await callback.message.answer("Pakej tidak sah. Pilih Reload Syiling semula.")
+        return
+    amount = pkg["price_rm"]
+    text = (
+        f"🧾 Order Summary\n━━━━━━━━━━━━━━━\n\n"
+        f"Item: Coin Reload\nPackage: {coins:,} Syiling\n"
+        f"Price: RM{amount:.2f}\nTotal: RM{amount:.2f}\n\n"
+        "Pembayaran belum tersedia. Jangan buat bayaran sehingga servis dibuka."
+    )
+    await callback.message.edit_text(text, reply_markup=topup_order_summary_kb(coins, amount))
 
 
 @router.callback_query(F.data.startswith("topup_proceed:"))
@@ -247,7 +262,7 @@ async def cb_topup_proceed(callback: CallbackQuery, state: FSMContext, bot: Bot)
         if order:
             await _show_open_order(callback.message, bot, order, state)
         else:
-            await callback.message.answer(_reload_catalog_text(), reply_markup=kedai_menu_kb())
+            await callback.message.answer("QR belum tersedia kerana sambungan userbot belum disahkan. Tiada pesanan atau bayaran baharu dibuat.", reply_markup=kedai_menu_kb())
     except Exception:
         logger.exception("Topup lookup failed")
         await callback.message.answer("Ralat semakan pesanan. Sila hubungi admin.")

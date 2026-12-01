@@ -4,7 +4,7 @@ from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 import database as db
-from keyboards import main_menu_kb
+from keyboards import main_menu_kb, buat_userbot_kb
 from services import scheduler_service
 
 router = Router()
@@ -24,7 +24,22 @@ class TransferUserbotFSM(StatesGroup):
 @router.message(F.text == "📚 Create Userbot")
 async def msg_buat_userbot(message: Message, state: FSMContext):
     await state.clear()
-    await message.answer(ACCOUNT_MAINTENANCE, reply_markup=main_menu_kb())
+    uid = message.from_user.id
+    try:
+        ub = await db.get_userbot(uid)
+        sub = await db.get_active_subscription(uid)
+        if ub:
+            await message.answer(
+                f'📚 Userbot Anda\nID: {ub["userbot_id"]}\nPelan: {sub["plan"] if sub else "Tiada"}\n'
+                "Akaun Telegram: Belum tersedia untuk sambungan.\n\n"
+                + ACCOUNT_MAINTENANCE,
+                reply_markup=buat_userbot_kb(has_userbot=True, has_plan=bool(sub), has_session=False),
+            )
+            return
+    except Exception:
+        await message.answer("Gagal semak status userbot. Cuba lagi.", reply_markup=main_menu_kb())
+        return
+    await message.answer("Userbot belum dibeli. Semak Shop Zone. Pembelian belum tersedia.", reply_markup=main_menu_kb())
 
 @router.callback_query(F.data.in_({"buat_sambung_akaun", "transfer_userbot_start", "act_plan_select", "activate_plus", "activate_pro", "activate_premium", "confirm_activate_plus", "confirm_activate_pro", "confirm_activate_premium"}))
 async def cb_account_suspended(callback: CallbackQuery, state: FSMContext):
