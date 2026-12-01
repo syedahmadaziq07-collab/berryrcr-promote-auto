@@ -393,58 +393,73 @@ async def cb_topup_cancel(callback: CallbackQuery, state: FSMContext):
     await callback.message.answer("Menu ditutup. Semak Reload Syiling untuk pesanan sedia ada.", reply_markup=kedai_menu_kb())
 
 
+async def _show_userbot_purchase_preview(message, uid: int):
+    existing = await db.get_userbot(uid)
+    if existing:
+        await message.answer(
+            f"Userbot ID: {existing.get('userbot_id', 'Tiada')}\n"
+            "Slot sedia ada dikekalkan. Auto Promote dan pelan berbayar belum tersedia.\n"
+            "Buka Create Userbot untuk semak identiti.",
+            parse_mode=None,
+            reply_markup=main_menu_kb(),
+        )
+        return
+    buttons = []
+    text = (
+        "Buy Userbot\n\n"
+        "Harga asal: 300 syiling (lifetime).\n"
+        "Pembelian berbayar belum tersedia. Tiada syiling ditolak.\n"
+        "Auto Promote dan subscription belum tersedia."
+    )
+    if ADMIN_ID > 0 and uid == ADMIN_ID:
+        text += "\n\nUjian owner: cipta satu slot tanpa bayaran untuk menguji pengesahan identiti sahaja."
+        buttons.append([InlineKeyboardButton(text="Cipta slot ujian owner — 0 syiling", callback_data="owner_userbot_trial_confirm")])
+    buttons.append([InlineKeyboardButton(text="Kembali", callback_data="beli_userbot_cancel")])
+    await message.answer(text, parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+
 @router.message(F.text == "🛍 Buy Userbot")
 async def msg_beli_userbot(message: Message, state: FSMContext):
     await state.clear()
-    uid         = message.from_user.id
-    userbot_rec = await db.get_userbot(uid)
-
-    logger.info("beli_userbot: open menu uid=%s has_userbot=%s", uid, bool(userbot_rec))
-
-    if userbot_rec:
-        ub_id = userbot_rec.get("userbot_id", "")
-        sub   = await db.get_active_subscription(uid)
-        plan  = sub["plan"] if sub else "Tiada"
-        await message.answer(
-            "🤖 *You Already Have a Userbot*\n\n"
-            f"🆔 Userbot ID: `{ub_id}`\n"
-            f"📦 Active Plan: *{plan}*\n\n"
-            "One account, one userbot je.\n"
-            "Guna menu *📚 Buat Userbot* untuk manage userbot korang.\n"
-            "Nak aktifkan plan? Guna *🛠️ Setup Month & Plan*.",
-            parse_mode="Markdown",
-            reply_markup=kedai_menu_kb(),
-        )
+    if not message.from_user or message.chat.type != "private" or message.chat.id != message.from_user.id:
         return
-
-    balance = await db.get_wallet(uid)
-    text = (
-        "🛍 *Beli Userbot*\n"
-        "━━━━━━━━━━━━━━━\n\n"
-        f"💰 Balance korang: *{balance:,} Syiling*\n\n"
-        "🤖 *Userbot — 300 Syiling (Lifetime)*\n\n"
-        "✅ 1 slot userbot kekal\n"
-        "✅ Tiada expiry date\n"
-        "✅ Bayar sekali, milik selamanya\n"
-        "✅ Boleh sambung akaun Telegram sendiri\n\n"
-        "━━━━━━━━━━━━━━━\n"
-        "💡 _Nak auto promote? Aktifkan PLUS/PRO berasingan_\n"
-        "_via 🛠️ Setup Month & Plan selepas beli userbot._"
-    )
-    await message.answer(text, parse_mode="Markdown", reply_markup=buy_userbot_lifetime_kb())
-
-
-# ─────────────────────────────────────────────
-# 🛍 BELI USERBOT — Confirm: Proses Bayaran (Lifetime, no plan)
-# In-memory lock: blocks double-tap / concurrent confirm
-# ─────────────────────────────────────────────
-_processing_buy_confirm: set[int] = set()
+    await _show_userbot_purchase_preview(message, message.from_user.id)
 
 
 @router.callback_query(F.data == "buy_userbot_lifetime_confirm")
 async def cb_buy_userbot_lifetime_confirm(callback: CallbackQuery):
-    # Keep existing entitlement display available; do not sell unavailable service.
-    await callback.answer("Pembelian userbot belum tersedia. Baki tidak ditolak.", show_alert=True)
+    await callback.answer("Pembelian berbayar belum tersedia. Baki tidak ditolak.", show_alert=True)
+
+
+@router.callback_query(F.data == "owner_userbot_trial_confirm")
+async def cb_owner_userbot_trial_confirm(callback: CallbackQuery):
+    uid = callback.from_user.id
+    if ADMIN_ID <= 0 or uid != ADMIN_ID or not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != uid:
+        await callback.answer("Ujian ini untuk owner sahaja.", show_alert=True)
+        return
+    await callback.answer()
+    try:
+        slot = await db.get_userbot(uid)
+        if not slot:
+            try:
+                await db.create_userbot(uid)
+            except Exception:
+                # A concurrent request may have created the unique owner slot.
+                logger.warning("Owner trial slot insert not confirmed")
+            slot = await db.get_userbot(uid)
+        if not slot or slot.get("is_active") is not True or not slot.get("userbot_id"):
+            await callback.message.answer("Slot ujian belum disahkan. Tiada syiling ditolak.", reply_markup=kedai_menu_kb())
+            return
+        await callback.message.answer(
+            f"✅ Slot ujian owner tersedia: {slot['userbot_id']}\n"
+            "Caj: 0 syiling. Buka Create Userbot untuk pengesahan identiti local.\n"
+            "Ini bukan sesi Telegram remote atau akses Auto Promote.",
+            parse_mode=None,
+            reply_markup=main_menu_kb(),
+        )
+    except Exception:
+        logger.warning("Owner trial slot verification failed")
+        await callback.message.answer("Status slot belum disahkan. Tiada syiling ditolak.", reply_markup=kedai_menu_kb())
 
 
 @router.callback_query(F.data == "beli_userbot_cancel")
@@ -462,23 +477,9 @@ async def cb_beli_userbot_cancel(callback: CallbackQuery):
 @router.callback_query(F.data == "beli_userbot_back")
 async def cb_beli_userbot_back(callback: CallbackQuery):
     await callback.answer()
-    uid     = callback.from_user.id
-    balance = await db.get_wallet(uid)
-    logger.info("beli_userbot_back: uid=%s kembali ke tawaran userbot", uid)
-    text = (
-        "🛍 *Beli Userbot*\n"
-        "━━━━━━━━━━━━━━━\n\n"
-        f"💰 Balance korang: *{balance:,} Syiling*\n\n"
-        "🤖 *Userbot — 300 Syiling (Lifetime)*\n\n"
-        "✅ 1 slot userbot kekal\n"
-        "✅ Tiada expiry date\n"
-        "✅ Bayar sekali, milik selamanya\n"
-        "✅ Boleh sambung akaun Telegram sendiri\n\n"
-        "━━━━━━━━━━━━━━━\n"
-        "💡 _Nak auto promote? Aktifkan PLUS/PRO berasingan_\n"
-        "_via 🛠️ Setup Month & Plan selepas beli userbot._"
-    )
-    await callback.message.edit_text(text, parse_mode="Markdown", reply_markup=buy_userbot_lifetime_kb())
+    if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != callback.from_user.id:
+        return
+    await _show_userbot_purchase_preview(callback.message, callback.from_user.id)
 
 
 # ─────────────────────────────────────────────
