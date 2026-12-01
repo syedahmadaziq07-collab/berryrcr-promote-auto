@@ -5,12 +5,15 @@ Main menu guna Reply Keyboard. Topup guna Inline Keyboard (5 langkah).
 
 import os
 import logging
+import uuid
+from aiogram.filters import StateFilter
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram import Router, F, Bot
 from aiogram.types import Message, CallbackQuery, FSInputFile
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 import database as db
-from config import ADMIN_ID, USERBOT_PRICE, WEBSITE_URL, COIN_PLANS
+from config import ADMIN_ID, USERBOT_PRICE, WEBSITE_URL, COIN_PLANS, COIN_TOPUP_PACKAGES
 from services.order_notifier import notify_new_order
 from keyboards import (
     kedai_menu_kb,
@@ -189,321 +192,143 @@ async def msg_leaderboard(message: Message):
 # 💳 TOPUP SYILING — Langkah 1: Papar pakej (Inline Keyboard)
 # ─────────────────────────────────────────────
 
-@router.message(F.text == "💳 Reload Syiling")
-async def msg_topup(message: Message, state: FSMContext):
-    # BUG 1 FIX: Jika user sudah dalam proses topup, jangan buka baru
-    current_state = await state.get_state()
-    if current_state == TopupFSM.waiting_receipt.state:
-        await message.answer(
-            "⚠️ *Anda masih dalam proses topup yang belum selesai.*\n\n"
-            "Sila hantar screenshot resit pembayaran anda.\n"
-            "Atau tekan butang *❌ Batal* untuk batalkan.",
-            parse_mode="Markdown",
-        )
+# Paid-service maintenance: keep existing receipts and refund/support paths available.
+# Do not collect new money until account-security and service-readiness checks pass.
+PAYMENT_MAINTENANCE = "Pembelian baharu ditutup sementara. Jika sudah bayar, hubungi admin untuk semakan."
+
+async def _show_open_order(message, bot, order, state):
+    oid = order["order_id"]
+    status = order["status"]
+    if status == "waiting_approval":
+        await message.answer(f"Resit pesanan {oid} sedang disemak admin.")
         return
-
-    await state.clear()
-    # BUG 2 FIX: Reply segera dulu, DB call lepas itu
-    try:
-        balance = await db.get_wallet(message.from_user.id)
-    except Exception:
-        balance = 0
-    text = (
-        "💳 *Reload Syiling*\n"
-        "━━━━━━━━━━━━━━━\n\n"
-        f"Current balance: *{balance:,} Syiling*\n\n"
-        "Pick your reload package:"
+    if status == "awaiting_receipt":
+        await state.set_state(TopupFSM.waiting_receipt)
+        await message.answer(f"Pesanan {oid}: sila hantar gambar resit pembayaran.")
+        return
+    # Existing pending orders: no new payment during maintenance.
+    await message.answer(
+        f"Pesanan terdahulu {oid}. Jika sudah bayar, tekan Saya Sudah Bayar. "
+        "Jika belum bayar, boleh batalkan pesanan.",
+        reply_markup=topup_payment_kb(oid),
     )
-    await message.answer(text, parse_mode="Markdown", reply_markup=topup_packages_inline_kb())
 
 
-# ─────────────────────────────────────────────
-# 💳 TOPUP — Langkah 2: ORDER SUMMARY
-# ─────────────────────────────────────────────
+@router.message(F.text == "💳 Reload Syiling")
+async def msg_topup(message: Message, state: FSMContext, bot: Bot):
+    try:
+        order = await db.get_open_topup(message.from_user.id)
+        if order:
+            await _show_open_order(message, bot, order, state)
+        else:
+            await message.answer(PAYMENT_MAINTENANCE, reply_markup=kedai_menu_kb())
+    except Exception:
+        logger.exception("Reload lookup failed")
+        await message.answer("Ralat semakan pesanan. Sila hubungi admin.")
+
 
 @router.callback_query(F.data.startswith("topup_pkg:"))
 async def cb_topup_pkg(callback: CallbackQuery, state: FSMContext):
-    await callback.answer()  # BUG 2 FIX: WAJIB baris pertama
+    await callback.answer()
+    await callback.message.answer(PAYMENT_MAINTENANCE)
 
-    # BUG 1 FIX: Guard double-tap — jika sudah dalam state lain, abaikan
-    current_state = await state.get_state()
-    if current_state == TopupFSM.waiting_receipt.state:
-        return
-
-    try:
-        _, coins_str, amount_str = callback.data.split(":")
-        coins  = int(coins_str)
-        amount = float(amount_str)
-    except Exception as e:
-        logger.error("topup_pkg parse error: %s", e)
-        await callback.message.answer("⚠️ Ralat. Sila cuba lagi.")
-        return
-
-    await state.update_data(coins=coins, amount=amount)
-
-    text = (
-        "🧾 *Order Summary*\n"
-        "━━━━━━━━━━━━━━━\n"
-        f"- Item     : Coin Reload\n"
-        f"- Package  : {coins:,} Syiling\n"
-        f"- Price    : RM{amount:.2f}\n"
-        f"- Total    : RM{amount:.2f}\n\n"
-        "Proceed to payment?"
-    )
-    try:
-        await callback.message.edit_text(
-            text, parse_mode="Markdown",
-            reply_markup=topup_order_summary_kb(coins, amount),
-        )
-    except Exception as e:
-        logger.error("topup_pkg edit_text error: %s", e)
-        await callback.message.answer(text, parse_mode="Markdown",
-                                      reply_markup=topup_order_summary_kb(coins, amount))
-
-
-# ─────────────────────────────────────────────
-# 💳 TOPUP — Langkah 3: Proceed to Payment → Generate order_id → QR
-# ─────────────────────────────────────────────
 
 @router.callback_query(F.data.startswith("topup_proceed:"))
 async def cb_topup_proceed(callback: CallbackQuery, state: FSMContext, bot: Bot):
-    await callback.answer()  # BUG 2 FIX: WAJIB baris pertama
-
-    # BUG 1 FIX: Guard double-tap — jika sudah dalam waiting_receipt, abaikan
-    current_state = await state.get_state()
-    if current_state == TopupFSM.waiting_receipt.state:
-        return
-
+    await callback.answer()
     try:
-        _, coins_str, amount_str = callback.data.split(":")
-        coins  = int(coins_str)
-        amount = float(amount_str)
-    except Exception as e:
-        logger.error("topup_proceed parse error: %s", e)
-        await callback.message.answer("⚠️ Ralat data. Sila pilih pakej semula.")
-        return
-
-    uid       = callback.from_user.id
-    username  = callback.from_user.username or ""
-    full_name = callback.from_user.full_name or ""
-
-    # Jana order_id DULU — tidak bergantung pada DB
-    import random as _random
-    order_id = f"ORD{_random.randint(10000000, 99999999)}"
-
-    # Simpan ke DB — WAJIB berjaya sebelum flow diteruskan
-    try:
-        await db.create_topup_request(
-            order_id=order_id,
-            user_id=uid,
-            username=username or str(uid),
-            coins=coins,
-            amount_rm=amount,
-        )
-        logger.info("topup_request disimpan ke DB: %s uid=%s", order_id, uid)
-    except Exception as db_error:
-        logger.error(
-            "KRITIKAL: Gagal create_topup_request! order=%s uid=%s error=%s",
-            order_id, uid, db_error,
-        )
-        await callback.message.answer(
-            "❌ Ralat sistem. Sila cuba semula atau hubungi admin.",
-            reply_markup=kedai_menu_kb(),
-        )
-        await state.clear()
-        return
-
-    await state.update_data(order_id=order_id, coins=coins, amount=amount)
-
-    # ── Notify admin: NEW ORDER (sekali per order_id, best-effort) ──
-    try:
-        await notify_new_order(
-            bot,
-            order_id=order_id,
-            user_id=uid,
-            full_name=full_name,
-            username=username,
-            item=f"Reload Syiling — {coins:,} Syiling",
-            coins=coins,
-            amount_rm=amount,
-            status="⏳ Waiting Payment Proof",
-        )
-    except Exception as _notify_err:
-        logger.warning("[ORDER_NOTIFY] exception dalam notify_new_order: %s", _notify_err)
-
-    caption = (
-        "💳 *Payment Details*\n"
-        "━━━━━━━━━━━━━━━\n"
-        f"Order ID : `{order_id}`\n"
-        f"Amount   : RM{amount:.2f}\n\n"
-        "Scan QR untuk bayar 👇\n\n"
-        "Lepas bayar, tekan button bawah:"
-    )
-
-    try:
-        await callback.message.delete()
+        order = await db.get_open_topup(callback.from_user.id)
+        if order:
+            await _show_open_order(callback.message, bot, order, state)
+        else:
+            await callback.message.answer(PAYMENT_MAINTENANCE)
     except Exception:
-        pass
+        logger.exception("Topup lookup failed")
+        await callback.message.answer("Ralat semakan pesanan. Sila hubungi admin.")
 
-    if not os.path.exists(QR_PATH):
-        logger.warning("QR_PATH tidak wujud semasa topup_proceed uid=%s: %s", uid, QR_PATH)
-        await bot.send_message(
-            uid,
-            "❌ QR payment belum dimuat naik admin.\n\n"
-            f"Sila hubungi @berryrcr untuk proses manual.\n\n"
-            f"ID Pesanan anda: `{order_id}`",
-            parse_mode="Markdown",
-            reply_markup=topup_payment_kb(order_id),
-        )
-        await state.set_state(TopupFSM.waiting_receipt)
-        return
-
-    try:
-        qr_file = FSInputFile(QR_PATH)
-        await bot.send_photo(
-            uid, qr_file, caption=caption,
-            parse_mode="Markdown",
-            reply_markup=topup_payment_kb(order_id),
-        )
-    except Exception as e:
-        logger.error("topup_proceed send photo error uid=%s: %s", uid, e)
-        await bot.send_message(
-            uid,
-            f"⚠️ Gagal hantar QR kod. Sila hubungi @berryrcr.\n\nID Pesanan anda: `{order_id}`",
-            parse_mode="Markdown",
-            reply_markup=topup_payment_kb(order_id),
-        )
-
-    await state.set_state(TopupFSM.waiting_receipt)
-
-
-# ─────────────────────────────────────────────
-# 💳 TOPUP — Langkah 4: I Have Paid → tunggu resit
-# ─────────────────────────────────────────────
 
 @router.callback_query(F.data.startswith("topup_paid:"))
 async def cb_topup_paid(callback: CallbackQuery, state: FSMContext):
-    await callback.answer()  # BUG 2 FIX: WAJIB baris pertama
-
-    # BUG 1 FIX: Guard double-tap — jika sudah dalam waiting_receipt, abaikan
-    current_state = await state.get_state()
-    if current_state == TopupFSM.waiting_receipt.state:
-        return
-
-    order_id = callback.data[len("topup_paid:"):]
-    data     = await state.get_data()
-    if not data.get("order_id"):
-        await state.update_data(order_id=order_id)
-
-    await state.set_state(TopupFSM.waiting_receipt)
-
+    await callback.answer()
     try:
-        await callback.message.edit_caption(
-            caption="📎 Upload screenshot resit pembayaran korang.",
-            reply_markup=None,
-        )
+        oid = callback.data.split(":", 1)[1]
+        order = await db.transition_topup(oid, callback.from_user.id, "paid")
+        if not order:
+            await callback.message.answer("Pesanan tidak sah atau sudah diproses. Hubungi admin jika sudah bayar.")
+            return
+        await state.set_state(TopupFSM.waiting_receipt)
+        await callback.message.answer(f"Pesanan {oid}: sila hantar gambar resit.")
     except Exception:
-        try:
-            await callback.message.answer("📎 Upload screenshot resit pembayaran korang.")
-        except Exception as e:
-            logger.error("topup_paid answer error: %s", e)
+        logger.exception("Topup paid transition failed")
+        await callback.message.answer("Gagal semak pesanan. Jangan bayar sekali lagi; hubungi admin.")
 
 
-# ─────────────────────────────────────────────
-# 💳 TOPUP — Langkah 5: Terima resit → simpan → notify admin
-# ─────────────────────────────────────────────
-
-@router.message(TopupFSM.waiting_receipt, F.photo)
+@router.message(StateFilter(None, TopupFSM.waiting_receipt), F.photo)
 async def process_topup_receipt(message: Message, state: FSMContext, bot: Bot):
-    data      = await state.get_data()
-    order_id  = data.get("order_id", "—")
-    coins     = data.get("coins", 0)
-    amount    = data.get("amount", 0.0)
-    uid       = message.from_user.id
-    username  = message.from_user.username or ""
-    full_name = message.from_user.full_name or str(uid)
-
-    receipt_file_id = message.photo[-1].file_id
-
-    # Kemaskini DB: simpan receipt_file_id + set status = waiting_approval
+    uid = message.from_user.id
     try:
-        await db.update_topup_receipt(order_id, receipt_file_id)
-        logger.info("update_topup_receipt OK order=%s uid=%s", order_id, uid)
-    except Exception as e:
-        logger.error("update_topup_receipt gagal uid=%s order=%s: %s", uid, order_id, e)
-
+        order = await db.get_open_topup(uid)
+    except Exception:
+        logger.exception("Receipt order lookup failed")
+        await message.answer("Gagal semak pesanan. Sila cuba semula atau hubungi admin.")
+        return
+    if not order or order["status"] != "awaiting_receipt":
+        if await state.get_state() == TopupFSM.waiting_receipt.state:
+            await message.answer("Tiada pesanan menunggu resit. Semak Reload Syiling atau hubungi admin.")
+            return
+        raise SkipHandler()
+    oid = order["order_id"]
+    receipt = message.photo[-1].file_id
+    try:
+        saved = await db.transition_topup(oid, uid, "receipt", receipt)
+        if not saved:
+            await message.answer("Resit tidak disimpan atau pesanan sudah diproses. Semak status.")
+            return
+    except Exception:
+        logger.exception("Receipt persistence failed")
+        await message.answer("Resit gagal disimpan. Jangan bayar sekali lagi. Cuba hantar gambar semula.")
+        return
     await state.clear()
-
-    await message.answer(
-        f"✅ Resit diterima! Admin tengah semak pesanan korang.\n"
-        f"Order ID: `{order_id}`\n\n"
-        "You'll be notified once topup is approved. 🙌",
-        parse_mode="Markdown",
-        reply_markup=kedai_menu_kb(),
-    )
-
-    # Forward gambar resit + maklumat lengkap ke admin
-    uname_display = f"@{username}" if username else f"(no username)"
-    caption = (
-        "🔔 *NEW TOPUP REQUEST*\n"
-        "━━━━━━━━━━━━━━━\n"
-        f"👤 Name      : {full_name}\n"
-        f"📱 Username  : {uname_display}\n"
-        f"🆔 User ID   : `{uid}`\n"
-        f"📋 Order ID  : `{order_id}`\n"
-        f"💰 Amount    : RM{amount:.2f}\n"
-        f"🪙 Coins     : {coins:,}\n"
-        f"📸 Status    : waiting\\_approval"
-    )
+    coins, amount = int(saved["coins"]), float(saved["amount_rm"])
     try:
         await bot.send_photo(
-            ADMIN_ID,
-            receipt_file_id,
-            caption=caption,
-            parse_mode="Markdown",
-            reply_markup=topup_request_admin_kb(order_id, uid, coins, amount),
+            ADMIN_ID, receipt,
+            caption=f"NEW TOPUP REQUEST\nOrder: {oid}\nUser: {uid}\nRM{amount:.2f} | {coins} Syiling\nSemak transaksi bank sebenar sebelum approve.",
+            reply_markup=topup_request_admin_kb(oid, uid, coins, amount),
         )
-        logger.info("Admin notified receipt: order=%s uid=%s admin=%s", order_id, uid, ADMIN_ID)
-    except Exception as e:
-        logger.error(
-            "KRITIKAL: Gagal forward resit ke admin! order=%s uid=%s admin_id=%s error=%s",
-            order_id, uid, ADMIN_ID, e,
-        )
+    except Exception:
+        logger.exception("Receipt saved; admin notification failed")
+        await message.answer(f"Resit {oid} disimpan. Hubungi admin kerana notifikasi mungkin gagal.")
+        return
+    await message.answer(f"Resit {oid} diterima dan sedang disemak admin.", reply_markup=kedai_menu_kb())
 
 
 @router.message(TopupFSM.waiting_receipt)
 async def process_topup_receipt_invalid(message: Message):
-    await message.answer(
-        "⚠️ *Resit kena upload sebagai gambar.*\n\n"
-        "Send screenshot bukti payment korang.",
-        parse_mode="Markdown",
-    )
+    await message.answer("Sila hantar resit sebagai gambar. Jika sudah bayar, jangan batalkan tanpa semakan admin.")
 
 
-# ─────────────────────────────────────────────
-# 💳 TOPUP — Batal (inline button)
-# ─────────────────────────────────────────────
+@router.callback_query(F.data.startswith("topup_cancel:"))
+async def cb_cancel_specific_topup(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    try:
+        oid = callback.data.split(":", 1)[1]
+        order = await db.transition_topup(oid, callback.from_user.id, "cancel")
+        if not order:
+            await callback.message.answer("Pesanan tidak boleh dibatalkan. Jika sudah bayar, hubungi admin.")
+            return
+        await state.clear()
+        await callback.message.answer(f"Pesanan {oid} dibatalkan.", reply_markup=kedai_menu_kb())
+    except Exception:
+        logger.exception("Order cancellation failed")
+        await callback.message.answer("Pembatalan gagal. Semak status dengan admin.")
+
 
 @router.callback_query(F.data == "topup_cancel")
 async def cb_topup_cancel(callback: CallbackQuery, state: FSMContext):
-    await callback.answer("❌ Dibatalkan.")
-    await state.clear()
-    try:
-        await callback.message.delete()
-    except Exception:
-        pass
-    uid  = callback.from_user.id
-    try:
-        text = await _kedai_text(uid)
-        await callback.message.answer(text, parse_mode="Markdown", reply_markup=kedai_menu_kb())
-    except Exception as e:
-        logger.error("topup_cancel kedai_text error uid=%s: %s", uid, e)
-        await callback.message.answer("🛒 Back to Shop Zone.", reply_markup=kedai_menu_kb())
+    await callback.answer()
+    await callback.message.answer("Menu ditutup. Semak Reload Syiling untuk pesanan sedia ada.", reply_markup=kedai_menu_kb())
 
-
-# ─────────────────────────────────────────────
-# 🛍 BELI USERBOT — Langkah 1: Papar Pilihan Pelan
-# ─────────────────────────────────────────────
 
 @router.message(F.text == "🛍 Buy Userbot")
 async def msg_beli_userbot(message: Message, state: FSMContext):
@@ -555,6 +380,8 @@ _processing_buy_confirm: set[int] = set()
 
 @router.callback_query(F.data == "buy_userbot_lifetime_confirm")
 async def cb_buy_userbot_lifetime_confirm(callback: CallbackQuery):
+    await callback.answer(PAYMENT_MAINTENANCE, show_alert=True)
+    return
     uid = callback.from_user.id
 
     if uid in _processing_buy_confirm:
@@ -762,7 +589,13 @@ async def process_send_amount(message: Message, state: FSMContext):
     target_id   = data["target_id"]
     target_name = data["target_name"]
 
-    ok = await db.transfer_coins(uid, target_id, amount, "Hadiah syiling")
+    try:
+        ok = await db.transfer_coins(uid, target_id, amount, "Hadiah syiling")
+    except Exception:
+        logger.exception("Wallet transfer result uncertain")
+        await state.clear()
+        await message.answer("Status pindahan belum dapat disahkan. Semak baki dan hubungi admin sebelum ulang.")
+        return
     await state.clear()
 
     if ok:
@@ -813,6 +646,9 @@ async def msg_gift_userbot(message: Message, state: FSMContext):
 
 @router.message(GiftUserbotFSM.waiting_target)
 async def process_gift_target(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("Gift Userbot ditutup sementara untuk keselamatan pemilikan akaun.")
+    return
     text = message.text.strip() if message.text else ""
     if not text.isdigit():
         await message.answer(

@@ -181,7 +181,7 @@ def topup_order_summary_kb(coins: int, amount: float) -> InlineKeyboardMarkup:
 def topup_payment_kb(order_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="✅ Saya Sudah Bayar",  callback_data=f"topup_paid:{order_id}")],
-        [InlineKeyboardButton(text="❌ Batal Pesanan",     callback_data="topup_cancel")],
+        [InlineKeyboardButton(text="❌ Batal Pesanan",     callback_data=f"topup_cancel:{order_id}")],
     ])
 
 

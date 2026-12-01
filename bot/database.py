@@ -81,112 +81,33 @@ async def get_wallet(user_id: int) -> int:
 
 
 async def add_coins(user_id: int, amount: int, description: str = "Tambah syiling"):
-    """
-    Tambah syiling ke wallet secara ATOM menggunakan Supabase RPC.
-    Elak race condition — gunakan SQL: coins = coins + amount.
-    Fallback ke kaedah lama jika RPC belum dibuat.
-    """
     client = await get_client()
-    try:
-        await client.rpc("add_coins", {"p_user_id": user_id, "p_amount": amount}).execute()
-        logger.info("add_coins RPC OK uid=%s amount=%s", user_id, amount)
-    except Exception as e:
-        logger.warning("add_coins RPC gagal uid=%s — guna fallback: %s", user_id, e)
-        balance = await get_wallet(user_id)
-        await client.table("wallets").upsert(
-            {"user_id": user_id, "coins": balance + amount},
-            on_conflict="user_id",
-        ).execute()
-    try:
-        await client.table("transactions").insert({
-            "user_id": user_id,
-            "type": "credit",
-            "amount": amount,
-            "description": description,
-        }).execute()
-    except Exception as e:
-        logger.warning("transactions log skip uid=%s: %s", user_id, e)
+    result = await client.rpc("phase2_wallet_change", {
+        "p_user_id": user_id, "p_amount": amount,
+        "p_description": description, "p_debit": False,
+    }).execute()
+    if not result.data or not result.data.get("success"):
+        raise RuntimeError("Wallet credit not committed")
 
 
 async def deduct_coins(user_id: int, amount: int, description: str = "Tolak syiling") -> bool:
-    """
-    Tolak syiling dari wallet secara ATOM menggunakan Supabase RPC.
-    Elak race condition — RPC akan raise exception jika baki tidak cukup.
-    Fallback ke kaedah lama jika RPC belum dibuat.
-    """
     client = await get_client()
-    try:
-        await client.rpc("deduct_coins", {"p_user_id": user_id, "p_amount": amount}).execute()
-        logger.info("deduct_coins RPC OK uid=%s amount=%s", user_id, amount)
-    except Exception as e:
-        err_str = str(e).lower()
-        if "baki tidak mencukupi" in err_str or "insufficient" in err_str:
-            logger.info("deduct_coins RPC: baki tidak cukup uid=%s amount=%s", user_id, amount)
-            return False
-        logger.warning("deduct_coins RPC gagal uid=%s — guna fallback: %s", user_id, e)
-        balance = await get_wallet(user_id)
-        if balance < amount:
-            return False
-        await client.table("wallets").update(
-            {"coins": balance - amount}
-        ).eq("user_id", user_id).execute()
-    try:
-        await client.table("transactions").insert({
-            "user_id": user_id,
-            "type": "debit",
-            "amount": amount,
-            "description": description,
-        }).execute()
-    except Exception as e:
-        logger.warning("transactions log skip uid=%s: %s", user_id, e)
-    return True
+    result = await client.rpc("phase2_wallet_change", {
+        "p_user_id": user_id, "p_amount": amount,
+        "p_description": description, "p_debit": True,
+    }).execute()
+    return bool(result.data and result.data.get("success"))
 
 
 async def transfer_coins(from_id: int, to_id: int, amount: int, description: str = "Pindah syiling") -> bool:
-    """
-    Pindah syiling antara dua wallet secara atomic menggunakan RPC.
-    Fallback kepada 3-langkah berasingan jika RPC belum dibuat.
-    """
+    if amount <= 0 or from_id == to_id:
+        return False
     client = await get_client()
-    try:
-        result = await client.rpc(
-            "transfer_coins",
-            {
-                "p_from_user_id": from_id,
-                "p_to_user_id": to_id,
-                "p_amount": amount,
-                "p_description": description,
-            },
-        ).execute()
-        if result.data and result.data.get("success"):
-            logger.info("transfer_coins RPC berjaya: %s → %s (%d syiling)", from_id, to_id, amount)
-            return True
-        error_msg = result.data.get("error", "Tidak diketahui") if result.data else "RPC tiada data"
-        logger.error("transfer_coins RPC gagal: %s", error_msg)
-        return False
-    except Exception as rpc_err:
-        logger.warning("transfer_coins RPC tidak tersedia (%s) — guna fallback 3-langkah", rpc_err)
-    # ── Fallback: 3 DB calls berasingan (tidak atomic) ──
-    from_balance = await get_wallet(from_id)
-    if from_balance < amount:
-        return False
-    await client.table("wallets").update({"coins": from_balance - amount}).eq("user_id", from_id).execute()
-    to_balance = await get_wallet(to_id)
-    await client.table("wallets").upsert(
-        {"user_id": to_id, "coins": to_balance + amount}, on_conflict="user_id"
-    ).execute()
-    try:
-        await client.table("transactions").insert({
-            "user_id": from_id, "type": "debit", "amount": amount,
-            "description": f"Hantar ke {to_id} — {description}",
-        }).execute()
-        await client.table("transactions").insert({
-            "user_id": to_id, "type": "credit", "amount": amount,
-            "description": f"Terima dari {from_id} — {description}",
-        }).execute()
-    except Exception as e:
-        logger.warning("transactions log skip transfer (schema mungkin tidak lengkap): %s", e)
-    return True
+    result = await client.rpc("transfer_coins", {
+        "p_from_user_id": from_id, "p_to_user_id": to_id,
+        "p_amount": amount, "p_description": description,
+    }).execute()
+    return bool(result.data and result.data.get("success"))
 
 
 # ─────────────────────────────────────────────
@@ -1180,22 +1101,35 @@ async def get_topup_request(order_id: str):
     return res.data[0] if res.data else None
 
 
-async def approve_topup_request(order_id: str, admin_id: int):
-    """Approve topup_request. Pulangkan data atau None jika tiada/sudah diproses."""
-    from datetime import datetime, timezone
+async def get_open_topup(user_id: int):
     client = await get_client()
-    res = (
-        await client.table("topup_requests")
-        .update({
-            "status": "approved",
-            "approved_at": datetime.now(timezone.utc).isoformat(),
-            "approved_by": admin_id,
-        })
-        .eq("order_id", order_id)
-        .eq("status", "waiting_approval")
-        .execute()
-    )
-    return res.data[0] if res.data else None
+    result = await client.table("topup_requests").select("*").eq("user_id", user_id).in_(
+        "status", ["pending", "awaiting_receipt", "waiting_approval"]
+    ).limit(1).execute()
+    return result.data[0] if result.data else None
+
+
+async def open_topup(user_id: int, username: str, coins: int, order_id: str):
+    client = await get_client()
+    return (await client.rpc("phase2_open_topup", {
+        "p_user_id": user_id, "p_username": username, "p_coins": coins,
+        "p_order_id": order_id,
+    }).execute()).data
+
+
+async def transition_topup(order_id: str, user_id: int, action: str, receipt: str | None = None):
+    client = await get_client()
+    return (await client.rpc("phase2_topup_transition", {
+        "p_order_id": order_id, "p_user_id": user_id,
+        "p_action": action, "p_receipt": receipt,
+    }).execute()).data
+
+
+async def approve_topup_request(order_id: str, admin_id: int):
+    client = await get_client()
+    return (await client.rpc("phase2_approve_topup", {
+        "p_order_id": order_id, "p_admin_id": admin_id,
+    }).execute()).data
 
 
 async def reject_topup_request(order_id: str, admin_id: int):

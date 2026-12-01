@@ -146,6 +146,8 @@ async def cb_plan_dur_back(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("plan_final:"))
 async def cb_plan_final(callback: CallbackQuery):
+    await callback.answer("Pembelian dan renewal ditutup sementara sehingga semakan keselamatan selesai.", show_alert=True)
+    return
     uid        = callback.from_user.id
     message_id = callback.message.message_id
     purchase_key = f"{uid}:{message_id}"

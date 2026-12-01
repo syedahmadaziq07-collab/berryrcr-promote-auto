@@ -412,8 +412,7 @@ async def _do_approve_request(order_id: str, admin_id: int, bot: Bot) -> tuple[b
     coins    = req["coins"]
     amount   = req.get("amount_rm", 0)
 
-    await db.add_coins(user_id, coins, f"Topup {order_id} diluluskan")
-    new_balance = await db.get_wallet(user_id)
+    new_balance = int(req["new_balance"])
 
     try:
         await bot.send_message(
@@ -484,220 +483,46 @@ async def _do_reject_request(order_id: str, admin_id: int, bot: Bot) -> tuple[bo
 
 @router.callback_query(F.data.startswith("tr_approve:"))
 async def cb_approve_topup_request(callback: CallbackQuery, bot: Bot):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Akses ditolak.", show_alert=True)
+        return
     await callback.answer()
-
-    admin_id = callback.from_user.id
-    if admin_id != ADMIN_ID:
-        await callback.answer("❌ Akses ditolak.", show_alert=True)
-        return
-
-    # Parse: tr_approve:{user_id}:{coins}:{amount_rm}:{order_id}
     try:
-        parts    = callback.data.split(":")
-        user_id  = int(parts[1])
-        coins    = int(parts[2])
-        amount   = float(parts[3])
-        order_id = parts[4]
-    except Exception as e:
-        logger.error("tr_approve parse error: %s | data=%s", e, callback.data)
-        await callback.answer("⚠️ Ralat data callback.", show_alert=True)
-        return
-
-    logger.info("[TOPUP] approve attempt | order_id=%s admin_id=%s user_id=%s coins=%s",
-                order_id, admin_id, user_id, coins)
-
-    # ── Guard 1: in-memory (elak double-tap dalam runtime sama) ──
-    if order_id in _processed_orders:
-        logger.warning("[TOPUP] double-process blocked (memory) | order_id=%s", order_id)
-        await callback.answer("⚠️ Order ini sudah diproses.", show_alert=True)
-        return
-
-    # ── Guard 2: semak status dalam DB ──
-    status_before = None
-    try:
-        req = await db.get_topup_request(order_id)
-        if req:
-            status_before = req.get("status")
-            if status_before in ("approved", "rejected", "processed"):
-                logger.warning("[TOPUP] double-process blocked (DB status=%s) | order_id=%s",
-                               status_before, order_id)
-                _processed_orders.add(order_id)
-                await callback.answer("⚠️ Order ini sudah diproses.", show_alert=True)
-                return
-    except Exception as e:
-        logger.warning("[TOPUP] get_topup_request skip: %s", e)
-
-    # ── Mark in-memory SEBELUM tambah coins ──
-    _processed_orders.add(order_id)
-
-    # ── Kemaskini status DB dahulu (conditional: hanya update jika status=waiting_approval) ──
-    db_updated = False
-    try:
-        result = await db.approve_topup_request(order_id, admin_id)
-        db_updated = result is not None
-        if not db_updated and status_before is not None:
-            # DB ada record tapi status bukan waiting_approval — sudah diproses
-            logger.warning("[TOPUP] DB update returned None — status_before=%s | order_id=%s",
-                           status_before, order_id)
-            await callback.answer("⚠️ Order ini sudah diproses.", show_alert=True)
-            _processed_orders.add(order_id)
-            return
-    except Exception as e:
-        logger.warning("[TOPUP] approve_topup_request DB skip (table mungkin belum wujud): %s", e)
-
-    # ── Tambah syiling (sekali sahaja) ──
-    try:
-        await db.add_coins(user_id, coins, f"Topup {order_id} diluluskan")
-        new_balance = await db.get_wallet(user_id)
-    except Exception as e:
-        logger.error("[TOPUP] add_coins gagal uid=%s order_id=%s: %s", user_id, order_id, e)
-        await callback.answer("⚠️ Gagal tambah syiling.", show_alert=True)
-        return
-
-    logger.info("[TOPUP] approved OK | order_id=%s user_id=%s coins=%s status_before=%s status_after=approved",
-                order_id, user_id, coins, status_before)
-
-    # ── Notify user ──
-    try:
-        await bot.send_message(
-            user_id,
-            f"✅ *Topup Berjaya!*\n"
-            "━━━━━━━━━━━━━━━\n\n"
-            f"🪙 *{coins:,} Syiling* telah dikreditkan ke wallet anda.\n"
-            f"Order ID: `{order_id}`\n"
-            f"Baki semasa: *{new_balance:,} Syiling*",
-            parse_mode="Markdown",
-        )
-    except Exception as e:
-        logger.warning("[TOPUP] gagal notify user approve uid=%s: %s", user_id, e)
-
-    # ── Log admin action ──
-    try:
-        await db.write_admin_log(
-            admin_id, f"approve_topup_{order_id}",
-            target_user_id=user_id, notes=f"{coins} syiling RM{amount:.2f}"
-        )
-    except Exception as e:
-        logger.warning("[TOPUP] write_admin_log skip: %s", e)
-
-    # ── Edit mesej admin — buang butang, tunjuk status final ──
-    user  = await db.get_user_info(user_id)
-    uname = f"@{user['username']}" if user and user.get("username") else str(user_id)
-    msg   = (
-        f"✅ *TOPUP APPROVED*\n\n"
-        f"📋 Order: `{order_id}`\n"
-        f"👤 {uname} (`{user_id}`)\n"
-        f"🪙 {coins:,} Syiling | RM{amount:.2f}\n"
-        f"Baki baru: *{new_balance:,} syiling*\n"
-        f"✔️ Diluluskan oleh admin `{admin_id}`"
-    )
-    try:
-        await callback.message.edit_caption(caption=msg, parse_mode="Markdown", reply_markup=None)
+        oid = callback.data.rsplit(":", 1)[1]
+        ok, msg = await _do_approve_request(oid, ADMIN_ID, bot)
     except Exception:
+        logger.exception("Approval result uncertain")
+        await callback.message.answer("Status approval belum dapat disahkan. Semak rekod order sebelum ulang.")
+        return
+    if ok:
         try:
-            await callback.message.edit_text(msg, parse_mode="Markdown", reply_markup=None)
+            await callback.message.edit_caption(caption=msg, parse_mode="Markdown", reply_markup=None)
         except Exception:
-            pass
+            await callback.message.answer(msg, parse_mode="Markdown")
+    else:
+        await callback.message.answer(msg, parse_mode="Markdown")
 
 
 @router.callback_query(F.data.startswith("tr_reject:"))
 async def cb_reject_topup_request(callback: CallbackQuery, bot: Bot):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Akses ditolak.", show_alert=True)
+        return
     await callback.answer()
-
-    admin_id = callback.from_user.id
-    if admin_id != ADMIN_ID:
-        await callback.answer("❌ Akses ditolak.", show_alert=True)
-        return
-
-    # Parse: tr_reject:{user_id}:{order_id}
     try:
-        parts    = callback.data.split(":")
-        user_id  = int(parts[1])
-        order_id = parts[2]
-    except Exception as e:
-        logger.error("tr_reject parse error: %s | data=%s", e, callback.data)
-        await callback.answer("⚠️ Ralat data callback.", show_alert=True)
-        return
-
-    logger.info("[TOPUP] reject attempt | order_id=%s admin_id=%s user_id=%s",
-                order_id, admin_id, user_id)
-
-    # ── Guard 1: in-memory ──
-    if order_id in _processed_orders:
-        logger.warning("[TOPUP] double-process blocked (memory) | order_id=%s", order_id)
-        await callback.answer("⚠️ Order ini sudah diproses.", show_alert=True)
-        return
-
-    # ── Guard 2: semak status dalam DB ──
-    status_before = None
-    try:
-        req = await db.get_topup_request(order_id)
-        if req:
-            status_before = req.get("status")
-            if status_before in ("approved", "rejected", "processed"):
-                logger.warning("[TOPUP] double-process blocked (DB status=%s) | order_id=%s",
-                               status_before, order_id)
-                _processed_orders.add(order_id)
-                await callback.answer("⚠️ Order ini sudah diproses.", show_alert=True)
-                return
-    except Exception as e:
-        logger.warning("[TOPUP] get_topup_request skip: %s", e)
-
-    # ── Mark in-memory ──
-    _processed_orders.add(order_id)
-
-    # ── Kemaskini status DB ──
-    try:
-        result = await db.reject_topup_request(order_id, admin_id)
-        db_updated = result is not None
-        if not db_updated and status_before is not None:
-            logger.warning("[TOPUP] DB reject returned None — status_before=%s | order_id=%s",
-                           status_before, order_id)
-            await callback.answer("⚠️ Order ini sudah diproses.", show_alert=True)
-            return
-    except Exception as e:
-        logger.warning("[TOPUP] reject_topup_request DB skip (table mungkin belum wujud): %s", e)
-
-    logger.info("[TOPUP] rejected OK | order_id=%s user_id=%s status_before=%s status_after=rejected",
-                order_id, user_id, status_before)
-
-    # ── Notify user ──
-    try:
-        await bot.send_message(
-            user_id,
-            f"❌ *Topup Ditolak*\n"
-            "━━━━━━━━━━━━━━━\n\n"
-            f"Order ID: `{order_id}`\n"
-            "Sila hubungi admin jika ada masalah.",
-            parse_mode="Markdown",
-        )
-    except Exception as e:
-        logger.warning("[TOPUP] gagal notify user reject uid=%s: %s", user_id, e)
-
-    # ── Log admin action ──
-    try:
-        await db.write_admin_log(
-            admin_id, f"reject_topup_{order_id}", target_user_id=user_id
-        )
-    except Exception as e:
-        logger.warning("[TOPUP] write_admin_log skip: %s", e)
-
-    # ── Edit mesej admin — buang butang, tunjuk status final ──
-    user  = await db.get_user_info(user_id)
-    uname = f"@{user['username']}" if user and user.get("username") else str(user_id)
-    msg   = (
-        f"❌ *TOPUP REJECTED*\n\n"
-        f"📋 Order: `{order_id}`\n"
-        f"👤 {uname} (`{user_id}`)\n"
-        f"✘ Ditolak oleh admin `{admin_id}`"
-    )
-    try:
-        await callback.message.edit_caption(caption=msg, parse_mode="Markdown", reply_markup=None)
+        oid = callback.data.rsplit(":", 1)[1]
+        ok, msg = await _do_reject_request(oid, ADMIN_ID, bot)
     except Exception:
+        logger.exception("Reject result uncertain")
+        await callback.message.answer("Status penolakan belum dapat disahkan. Semak rekod order.")
+        return
+    if ok:
         try:
-            await callback.message.edit_text(msg, parse_mode="Markdown", reply_markup=None)
+            await callback.message.edit_caption(caption=msg, parse_mode="Markdown", reply_markup=None)
         except Exception:
-            pass
+            await callback.message.answer(msg, parse_mode="Markdown")
+    else:
+        await callback.message.answer(msg, parse_mode="Markdown")
 
 
 # ──────────────────────────────────────────────────────────────
