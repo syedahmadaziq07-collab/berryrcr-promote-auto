@@ -171,11 +171,23 @@ async def process_telegram_update_async(data):
         dispatcher, update_cls, scheduler_module = get_dispatcher_runtime()
         scheduler_module.set_bot(bot_instance)
 
+        from services.supabase_service import request_client_scope
+
         update = update_cls.model_validate(data, context={"bot": bot_instance})
-        await dispatcher.feed_update(bot_instance, update)
+        async with request_client_scope():
+            await dispatcher.feed_update(bot_instance, update)
         return {"ok": True}
     finally:
         await close_bot_runtime(bot_instance)
+
+
+async def database_health_async():
+    load_local_env()
+    from services.supabase_service import get_client, request_client_scope
+
+    async with request_client_scope():
+        client = await get_client()
+        await client.table("bot_users").select("id").limit(1).execute()
 
 
 async def cron_promote_async():
@@ -263,12 +275,20 @@ class handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/health":
-            self.send_json(200, {
-                "status": "healthy",
-                "bot_ready": False,
-                "bot_setup_error": bot_setup_error,
-                "timestamp": utc_now(),
-            })
+            try:
+                run_async(database_health_async())
+                self.send_json(200, {
+                    "status": "healthy",
+                    "database_ready": True,
+                    "timestamp": utc_now(),
+                })
+            except Exception as exc:
+                print(f"[HEALTH] Database check failed: {type(exc).__name__}")
+                self.send_json(503, {
+                    "status": "degraded",
+                    "database_ready": False,
+                    "timestamp": utc_now(),
+                })
             return
 
         if path == "/api/debug/bot-setup":
