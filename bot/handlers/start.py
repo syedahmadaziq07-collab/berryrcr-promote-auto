@@ -23,8 +23,8 @@ MY_TZ = pytz.timezone("Asia/Kuala_Lumpur")
 
 DAYS_MY = ["Isnin", "Selasa", "Rabu", "Khamis", "Jumaat", "Sabtu", "Ahad"]
 
-BASE_TOTAL_USERS = 302
-BASE_ACTIVE_CUSTOMERS = 257
+BASE_TOTAL_USERS = 0
+BASE_ACTIVE_CUSTOMERS = 0
 
 
 def _build_welcome(
@@ -55,24 +55,11 @@ def _build_welcome(
         f"• Total Users: {total_users}\n"
         f"• Active Customers: {active_customers}\n\n"
         f"━━━━━━━━━━━━━━━\n\n"
-        f"⚡️ <b>Quick Start Guide</b>\n\n"
-        f"1️⃣ Topup syiling dekat 🛒 Kedai\n"
-        f"2️⃣ Buy Userbot untuk unlock access\n"
-        f"3️⃣ Activate plan korang (PLUS / PRO) dekat 🛠️ Setup Month &amp; Plan\n"
-        f"4️⃣ Connect akaun Telegram dekat 📚 Buat Userbot\n"
-        f"5️⃣ Masuk ⚙️ Tetapan\n"
-        f"6️⃣ Setup 👥 Manage Group\n"
-        f"7️⃣ Setup 📝 Edit Message\n"
-        f"8️⃣ Setup ⏱️ Delay Timer\n"
-        f"9️⃣ Tekan 🚀 Start Promote\n\n"
-        f"Done ✅\n"
-        f"Bot akan auto running ikut timer yang korang set 💨\n\n"
-        f"━━━━━━━━━━━━━━━\n\n"
-        f"⚠️ <b>Heads Up:</b>\n\n"
-        f"• Userbot &amp; subscription plan ialah benda berbeza\n"
-        f"• Bot hanya send ke group/channel yang korang pilih sendiri\n"
-        f"• Bot TAK auto join atau scrape random group\n"
-        f"• Simpan ID Userbot korang untuk backup access kalau account logout/limit\n\n"
+        f"⚙️ <b>Status Perkhidmatan</b>\n\n"
+        f"• Wallet, semakan pesanan dan bantuan tersedia.\n"
+        f"• Pembelian baharu dan promosi belum tersedia.\n"
+        f"• Jangan hantar OTP, kata laluan Telegram atau session string.\n"
+        f"• Jika sudah membuat bayaran, hubungi admin untuk semakan.\n\n"
         f"━━━━━━━━━━━━━━━\n\n"
         f"🌐 Promote Auto by @berryrcr_bot"
     )
@@ -143,19 +130,20 @@ async def _notify_admin_start(
 
 
 @router.message(CommandStart())
-async def cmd_start(message: Message, bot: Bot):
+async def cmd_start(message: Message, bot: Bot, state: FSMContext):
+    await state.clear()
     user = message.from_user
 
     # ── Fetch live stats (dengan fallback kepada base jika DB gagal) ──
     try:
         db_users = await db.get_user_count()
         db_active = await db.get_active_customer_count()
-        total_users = max(db_users, BASE_TOTAL_USERS)
-        active_customers = max(db_active, BASE_ACTIVE_CUSTOMERS)
+        total_users = db_users
+        active_customers = db_active
     except Exception as e:
         logger.warning("[START] gagal fetch stats, guna base values: %s", e)
-        total_users = BASE_TOTAL_USERS
-        active_customers = BASE_ACTIVE_CUSTOMERS
+        total_users = "Unavailable"
+        active_customers = "Unavailable"
 
     welcome_text = _build_welcome(
         user_id=user.id,

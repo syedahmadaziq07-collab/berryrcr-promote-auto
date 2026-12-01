@@ -106,12 +106,10 @@ async def _kedai_text(uid: int) -> str:
         f"🤖 Your Userbot ID:\n{ub_display}\n\n"
         f"📦 Active Plan:\n*{plan}*\n\n"
         "━━━━━━━━━━━━━━━\n\n"
-        "⚡ Semua purchase & manage system korang dekat sini.\n\n"
-        "Boleh:\n"
-        "• Reload syiling\n"
-        "• Buy/Gift Userbot\n"
-        "• Send syiling\n"
-        "• Check leaderboard\n\n"
+        "Status: Servis belum dibuka untuk pembelian baharu.\n\n"
+        "• Semak pakej reload dan pesanan lama\n"
+        "• Semak wallet dan leaderboard\n"
+        "• Pembelian, gift dan renewal belum tersedia\n\n"
         "━━━━━━━━━━━━━━━"
     )
 
@@ -196,6 +194,14 @@ async def msg_leaderboard(message: Message):
 # Do not collect new money until account-security and service-readiness checks pass.
 PAYMENT_MAINTENANCE = "Pembelian baharu ditutup sementara. Jika sudah bayar, hubungi admin untuk semakan."
 
+def _reload_catalog_text():
+    lines = ["💳 Reload Syiling", "", "Pakej rasmi:"]
+    for pkg in COIN_TOPUP_PACKAGES:
+        lines.append(f"• {pkg['coins']:,} Syiling — RM{pkg['price_rm']:.2f}")
+    lines.extend(["", "Pembayaran baharu belum tersedia. Tiada bayaran diperlukan.", "Jika sudah bayar sebelum ini, hubungi admin untuk semakan."])
+    return "\n".join(lines)
+
+
 async def _show_open_order(message, bot, order, state):
     oid = order["order_id"]
     status = order["status"]
@@ -221,7 +227,7 @@ async def msg_topup(message: Message, state: FSMContext, bot: Bot):
         if order:
             await _show_open_order(message, bot, order, state)
         else:
-            await message.answer(PAYMENT_MAINTENANCE, reply_markup=kedai_menu_kb())
+            await message.answer(_reload_catalog_text(), reply_markup=kedai_menu_kb())
     except Exception:
         logger.exception("Reload lookup failed")
         await message.answer("Ralat semakan pesanan. Sila hubungi admin.")
@@ -230,7 +236,7 @@ async def msg_topup(message: Message, state: FSMContext, bot: Bot):
 @router.callback_query(F.data.startswith("topup_pkg:"))
 async def cb_topup_pkg(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
-    await callback.message.answer(PAYMENT_MAINTENANCE)
+    await callback.message.answer(_reload_catalog_text(), reply_markup=kedai_menu_kb())
 
 
 @router.callback_query(F.data.startswith("topup_proceed:"))
@@ -241,7 +247,7 @@ async def cb_topup_proceed(callback: CallbackQuery, state: FSMContext, bot: Bot)
         if order:
             await _show_open_order(callback.message, bot, order, state)
         else:
-            await callback.message.answer(PAYMENT_MAINTENANCE)
+            await callback.message.answer(_reload_catalog_text(), reply_markup=kedai_menu_kb())
     except Exception:
         logger.exception("Topup lookup failed")
         await callback.message.answer("Ralat semakan pesanan. Sila hubungi admin.")
