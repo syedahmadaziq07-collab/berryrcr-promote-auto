@@ -62,51 +62,53 @@ async def msg_tetapan(message: Message, state: FSMContext):
 @router.callback_query(F.data == "set_message")
 async def cb_set_message(callback: CallbackQuery, state: FSMContext):
     uid = callback.from_user.id
-    sub = await db.get_active_subscription(uid)
-    if not sub:
-        await callback.answer(
-            "⚠️ Sila aktifkan pelan PLUS/PRO dahulu!",
-            show_alert=True,
-        )
+    if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != uid:
+        await callback.answer("Gunakan chat peribadi bot.", show_alert=True)
         return
-
-    # Jawab SEBELUM DB call seterusnya
     await callback.answer()
-    settings = await db.get_promo_settings(uid)
-    current  = (settings.get("message") or settings.get("message_text")) if settings else None
-    preview  = f"```\n{current}\n```" if current else "_No message set yet_"
-
-    await callback.message.edit_text(
-        f"✏️ *Edit Message*\n\n"
-        f"Current message:\n{preview}\n\n"
-        f"Send your new promo message:",
-        parse_mode="Markdown",
-        reply_markup=cancel_kb(),
-    )
-    await state.set_state(SettingsFSM.waiting_message)
+    await state.clear()
+    try:
+        settings = await db.get_promo_settings(uid)
+        current = (settings.get("message") or settings.get("message_text")) if settings else None
+        preview = str(current)[:1000] if current else "Belum ada draf."
+        await callback.message.edit_text(
+            "Edit Message — Draf percuma\n\n"
+            f"Draf semasa:\n{preview}\n\n"
+            "Hantar teks baharu (maksimum 4000 aksara). "
+            "Teks hanya disimpan; tiada mesej dihantar ke kumpulan.",
+            parse_mode=None,
+            reply_markup=cancel_kb(),
+        )
+        await state.set_state(SettingsFSM.waiting_message)
+    except Exception:
+        logger.warning("Draft load failed uid=%s", uid)
+        await callback.message.answer("Draf belum dapat dimuat. Cuba lagi.", reply_markup=main_menu_kb())
 
 
 @router.message(SettingsFSM.waiting_message)
 async def process_message(message: Message, state: FSMContext):
+    if not message.from_user or message.chat.type != "private" or message.chat.id != message.from_user.id:
+        return
     msg_text = message.text
-    if not msg_text or not msg_text.strip():
-        await message.answer("⚠️ Message can't be empty.", reply_markup=cancel_kb())
+    if not msg_text or not msg_text.strip() or len(msg_text) > 4000:
+        await message.answer("Masukkan teks 1 hingga 4000 aksara.", reply_markup=cancel_kb())
         return
-    if len(msg_text) > 4000:
-        await message.answer(
-            "⚠️ Too long lah — max 4,000 characters.",
-            reply_markup=cancel_kb(),
-        )
+    try:
+        await db.update_promo_message(message.from_user.id, msg_text)
+        settings = await db.get_promo_settings(message.from_user.id)
+        if not settings or settings.get("message") != msg_text:
+            await message.answer("Draf belum disahkan tersimpan. Cuba lagi.", reply_markup=cancel_kb())
+            return
+    except Exception:
+        logger.warning("Draft save failed uid=%s", message.from_user.id)
+        await message.answer("Draf belum disahkan tersimpan. Cuba lagi.", reply_markup=cancel_kb())
         return
-
-    await db.update_promo_message(message.from_user.id, msg_text)
-    preview = (msg_text[:200] + "...") if len(msg_text) > 200 else msg_text
-    await message.answer(
-        f"✅ *Message saved!*\n\nPreview:\n```\n{preview}\n```",
-        parse_mode="Markdown",
-        reply_markup=back_to_menu_kb(),
-    )
     await state.clear()
+    await message.answer(
+        "✅ Draf disimpan. Tiada mesej dihantar.\n\n" + msg_text[:1000],
+        parse_mode=None,
+        reply_markup=main_menu_kb(),
+    )
 
 
 # ─────────────────────────────────────────────
