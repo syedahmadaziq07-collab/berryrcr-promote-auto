@@ -312,36 +312,24 @@ _USERBOT_PRICE = 300
 
 
 async def buy_userbot_only(user_id: int) -> tuple[bool, str | None]:
-    """
-    Beli userbot sahaja — 300 syiling flat, lifetime, TIADA subscription dicipta.
-    Returns (success, userbot_id).
-    Jika user sudah ada userbot, returns (False, existing_userbot_id).
-    """
-    existing = await get_userbot(user_id)
-    if existing:
-        logger.warning("buy_userbot_only: uid=%s sudah ada userbot %s", user_id, existing.get("userbot_id"))
-        return False, existing.get("userbot_id")
+    """Atomically purchase the lifetime entitlement, without creating an account session."""
+    client = await get_client()
+    result = await client.rpc("purchase_userbot_atomic", {
+        "p_user_id": user_id,
+        "p_userbot_id": _generate_userbot_id(user_id),
+    }).execute()
+    data = result.data or {}
+    return bool(data.get("success")), data.get("userbot_id")
 
-    balance = await get_wallet(user_id)
-    if balance < _USERBOT_PRICE:
-        logger.info("buy_userbot_only: uid=%s baki tidak cukup (%d < %d)", user_id, balance, _USERBOT_PRICE)
-        return False, None
 
-    userbot_id = await create_userbot(user_id)
-    logger.info("buy_userbot_only: uid=%s userbot_id=%s dicipta", user_id, userbot_id)
-
-    ok = await deduct_coins(user_id, _USERBOT_PRICE, "Beli Userbot (Lifetime)")
-    if not ok:
-        client = await get_client()
-        try:
-            await client.table("userbots").delete().eq("owner_id", user_id).eq("userbot_id", userbot_id).execute()
-            logger.warning("buy_userbot_only: rollback userbot uid=%s sebab deduct gagal", user_id)
-        except Exception as rb_err:
-            logger.error("buy_userbot_only: rollback gagal uid=%s: %s", user_id, rb_err)
-        return False, None
-
-    logger.info("buy_userbot_only: SUCCESS uid=%s userbot_id=%s deducted=%d", user_id, userbot_id, _USERBOT_PRICE)
-    return True, userbot_id
+async def purchase_plan(user_id: int, plan: str, months: int, request_id: str):
+    """Atomically debit, extend subscription and persist a replay-safe receipt."""
+    client = await get_client()
+    result = await client.rpc("purchase_plan_atomic", {
+        "p_user_id": user_id, "p_plan": plan,
+        "p_months": months, "p_request_id": request_id,
+    }).execute()
+    return result.data or {}
 
 
 async def create_userbot(user_id: int) -> str:

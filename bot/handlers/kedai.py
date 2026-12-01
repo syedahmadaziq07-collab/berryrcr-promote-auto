@@ -435,84 +435,9 @@ _processing_buy_confirm: set[int] = set()
 
 @router.callback_query(F.data == "buy_userbot_lifetime_confirm")
 async def cb_buy_userbot_lifetime_confirm(callback: CallbackQuery):
-    await callback.answer(PAYMENT_MAINTENANCE, show_alert=True)
-    return
-    uid = callback.from_user.id
+    # Keep existing entitlement display available; do not sell unavailable service.
+    await callback.answer("Pembelian userbot belum tersedia. Baki tidak ditolak.", show_alert=True)
 
-    if uid in _processing_buy_confirm:
-        await callback.answer("⚠️ Purchase sedang diproses... sila tunggu.", show_alert=True)
-        logger.warning("[BUY_USERBOT] duplicate_click_blocked | uid=%s", uid)
-        return
-
-    await callback.answer("⏳ Memproses...")
-    _processing_buy_confirm.add(uid)
-
-    logger.info("[BUY_USERBOT] purchase_started | uid=%s", uid)
-
-    try:
-        success, userbot_id = await db.buy_userbot_only(uid)
-
-        if not success:
-            if userbot_id:
-                logger.warning("[BUY_USERBOT] already_has_userbot | uid=%s | ub=%s", uid, userbot_id)
-                await callback.message.edit_text(
-                    f"⚠️ *Anda sudah ada userbot.*\n\n"
-                    f"🆔 Userbot ID: `{userbot_id}`\n\n"
-                    "Guna *📚 Buat Userbot* untuk manage userbot korang.",
-                    parse_mode="Markdown",
-                )
-            else:
-                balance = await db.get_wallet(uid)
-                logger.warning("[BUY_USERBOT] insufficient | uid=%s | balance=%d", uid, balance)
-                await callback.message.edit_text(
-                    f"❌ *Baki tidak cukup!*\n\n"
-                    f"Need: *300 Syiling*\n"
-                    f"Balance: *{balance:,} Syiling*\n\n"
-                    "Reload dulu via 💳 Reload Syiling.",
-                    parse_mode="Markdown",
-                )
-            return
-
-        logger.info("[BUY_USERBOT] purchase_success | uid=%s | userbot_id=%s", uid, userbot_id)
-
-        await callback.message.edit_text(
-            "✅ *Userbot Berjaya Dibeli!*\n"
-            "━━━━━━━━━━━━━━━\n\n"
-            f"🤖 Userbot ID:\n`{userbot_id}`\n\n"
-            "🔑 *Lifetime* — tiada expiry date\n"
-            "🪙 *300 Syiling* ditolak dari wallet\n\n"
-            "━━━━━━━━━━━━━━━\n"
-            "⚠️ *Simpan Userbot ID korang!*\n"
-            "_Gunakan untuk recover akses jika akaun kena limit/banned._\n\n"
-            "Next steps:\n"
-            "1️⃣ *📚 Buat Userbot* — connect akaun Telegram\n"
-            "2️⃣ *🛠️ Setup Month & Plan* — aktifkan PLUS/PRO\n"
-            "3️⃣ *⚙️ Control Panel* — setup group & mesej\n"
-            "4️⃣ Tekan 🚀 Start Promote!",
-            parse_mode="Markdown",
-        )
-        await callback.message.answer(
-            "⚡ You're back at Shop Zone:",
-            reply_markup=kedai_menu_kb(),
-        )
-
-    except Exception as exc:
-        logger.exception("[BUY_USERBOT] purchase_failed (exception) | uid=%s | error=%s", uid, exc)
-        try:
-            await callback.message.edit_text(
-                "⚠️ *Ralat semasa memproses purchase.*\n\nSila cuba lagi atau hubungi @berryrcr.",
-                parse_mode="Markdown",
-            )
-        except Exception:
-            pass
-
-    finally:
-        _processing_buy_confirm.discard(uid)
-
-
-# ─────────────────────────────────────────────
-# 🛍 BELI USERBOT — Batal / Kembali ke senarai pelan
-# ─────────────────────────────────────────────
 
 @router.callback_query(F.data == "beli_userbot_cancel")
 async def cb_beli_userbot_cancel(callback: CallbackQuery):
