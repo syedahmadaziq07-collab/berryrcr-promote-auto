@@ -1,3 +1,4 @@
+from handlers.authorized_channel import router as authorized_channel_router
 from handlers.admin import router as admin_router
 from handlers.start import router as start_router
 from handlers.kedai import router as kedai_router
@@ -19,6 +20,7 @@ from handlers.subscription import router as subscription_router
 from handlers.fallback import router as fallback_router
 
 all_routers = [
+    authorized_channel_router,
     admin_router,           # Admin commands first
     start_router,           # /start + main_menu callback
     kedai_router,           # 🛒 Kedai + semua transaksi
