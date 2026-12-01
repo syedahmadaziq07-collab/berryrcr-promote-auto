@@ -605,95 +605,103 @@ async def process_send_amount(message: Message, state: FSMContext):
 # 🎁 GIFT USERBOT
 # ─────────────────────────────────────────────
 
+class GiftEntitlementFSM(StatesGroup):
+    waiting_target = State()
+    waiting_confirmation = State()
+
+
 @router.message(F.text == "🎁 Gift Userbot")
 async def msg_gift_userbot(message: Message, state: FSMContext):
     await state.clear()
-    uid         = message.from_user.id
-    userbot_rec = await db.get_userbot(uid)   # canonical source
-    ub_id       = userbot_rec.get("userbot_id", "") if userbot_rec else ""
-
-    if not ub_id:
-        await message.answer(
-            "⚠️ Korang takde userbot lagi!\n\n"
-            "Buy userbot dulu via 🛍 Beli Userbot.",
-            reply_markup=kedai_menu_kb(),
-        )
+    if message.chat.type != "private" or message.chat.id != message.from_user.id:
         return
-
+    slot = await db.get_userbot(message.from_user.id)
+    if not slot:
+        await message.answer("Anda belum mempunyai slot userbot.", reply_markup=kedai_menu_kb())
+        return
+    await state.set_state(GiftEntitlementFSM.waiting_target)
     await message.answer(
-        "🎁 *Gift Userbot*\n\n"
-        f"Your Userbot ID: `{ub_id}`\n\n"
-        "Enter *Telegram ID* of the receiver:\n"
-        "_(Receiver mesti pernah guna bot ni)_\n\n"
-        "_Press 🏠 Laman Utama to cancel._",
-        parse_mode="Markdown",
+        "🎁 Gift Userbot\n\nPindahkan slot lifetime sahaja, bukan akaun Telegram. "
+        "Slot dengan sesi lama atau pelan aktif tidak boleh dipindahkan. "
+        "Masukkan Telegram ID penerima yang sudah menggunakan bot. Tiada bayaran.",
         reply_markup=kedai_menu_kb(),
     )
-    await state.set_state(GiftUserbotFSM.waiting_target)
+
+
+@router.message(GiftEntitlementFSM.waiting_target)
+async def process_gift_entitlement_target(message: Message, state: FSMContext):
+    if message.chat.type != "private" or message.chat.id != message.from_user.id:
+        return
+    raw = (message.text or "").strip()
+    if not raw.isdigit() or len(raw) > 18 or int(raw) == message.from_user.id or int(raw) == 0:
+        await message.answer("Masukkan ID penerima yang sah, bukan ID sendiri.")
+        return
+    target = int(raw)
+    try:
+        recipient = await db.get_user_by_id(target)
+        slot = await db.get_userbot(message.from_user.id)
+        if not recipient or not slot or await db.get_userbot(target):
+            await message.answer("Penerima belum berdaftar, sudah mempunyai slot, atau slot anda tidak tersedia.")
+            return
+        data = f"gift_slot:{target}:{slot['userbot_id']}"
+        if len(data.encode("utf-8")) > 64:
+            await message.answer("ID slot tidak disokong. Hubungi admin.")
+            return
+        await state.update_data(target_id=target)
+        await state.set_state(GiftEntitlementFSM.waiting_confirmation)
+        await message.answer(
+            f"Sahkan pemindahan slot {slot['userbot_id']} kepada Telegram ID {target}. "
+            "Semak ID dengan penerima. Pemindahan tidak melibatkan sesi, baki atau pelan.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="Sahkan Gift Userbot", callback_data=data)],
+                [InlineKeyboardButton(text="Batal", callback_data="gift_slot_cancel")],
+            ]),
+        )
+    except Exception as exc:
+        logger.error("Gift lookup failed: %s", type(exc).__name__)
+        await message.answer("Semakan gagal. Tiada slot dipindahkan.")
+
+
+@router.callback_query(F.data == "gift_slot_cancel")
+async def cancel_gift_entitlement(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    await state.clear()
+    await callback.message.answer("Gift dibatalkan.", reply_markup=kedai_menu_kb())
+
+
+@router.callback_query(F.data.startswith("gift_slot:"))
+async def confirm_gift_entitlement(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    uid = callback.from_user.id
+    if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != uid:
+        return
+    try:
+        _, target_raw, slot = callback.data.split(":", 2)
+        target = int(target_raw)
+        data = await state.get_data()
+        if await state.get_state() != GiftEntitlementFSM.waiting_confirmation.state or data.get("target_id") != target:
+            await callback.message.answer("Pengesahan tamat atau sudah digunakan. Buka Gift Userbot semula.")
+            return
+        from services.supabase_service import get_client
+        client = await get_client()
+        result = (await client.rpc("gift_unused_entitlement", {
+            "p_from": uid, "p_to": target, "p_slot": slot,
+        }).execute()).data or {}
+        await state.clear()
+        if result.get("success"):
+            await callback.message.answer(f"Slot {slot} berjaya dipindahkan kepada ID {target}. Tiada sesi atau baki dipindahkan.", reply_markup=kedai_menu_kb())
+        else:
+            await callback.message.answer("Gift tidak diluluskan. Slot mungkin mempunyai sesi lama, pelan aktif atau penerima sudah memiliki slot. Tiada perubahan.", reply_markup=kedai_menu_kb())
+    except Exception as exc:
+        logger.error("Gift confirmation failed: %s", type(exc).__name__)
+        await callback.message.answer("Status Gift belum disahkan. Semak Userbot ID sebelum mencuba semula.")
 
 
 @router.message(GiftUserbotFSM.waiting_target)
-async def process_gift_target(message: Message, state: FSMContext):
+async def reject_legacy_gift_input(message: Message, state: FSMContext):
     await state.clear()
-    await message.answer("Gift Userbot ditutup sementara untuk keselamatan pemilikan akaun.")
-    return
-    text = message.text.strip() if message.text else ""
-    if not text.isdigit():
-        await message.answer(
-            "⚠️ Masukkan Telegram ID yang valid (nombor je).\n\n"
-            "_Press 🏠 Laman Utama to cancel._",
-            parse_mode="Markdown",
-            reply_markup=kedai_menu_kb(),
-        )
-        return
+    await message.answer("Buka Gift Userbot semula untuk pemindahan slot yang selamat.", reply_markup=kedai_menu_kb())
 
-    target_id = int(text)
-    uid       = message.from_user.id
-
-    if target_id == uid:
-        await message.answer(
-            "⚠️ Tak boleh gift dekat diri sendiri lah.",
-            reply_markup=kedai_menu_kb(),
-        )
-        return
-
-    target = await db.get_user_by_id(target_id)
-    if not target:
-        await message.answer(
-            "⚠️ User not found. Make sure penerima pernah guna bot ni.",
-            reply_markup=kedai_menu_kb(),
-        )
-        return
-
-    target_ub = await db.get_userbot(target_id)  # canonical check
-    if target_ub:
-        await message.answer(
-            f"⚠️ *{target['full_name']}* dah ada userbot sendiri.",
-            parse_mode="Markdown",
-            reply_markup=kedai_menu_kb(),
-        )
-        await state.clear()
-        return
-
-    my_ub = await db.get_userbot(uid)
-    ub_id = my_ub.get("userbot_id", "—") if my_ub else "—"
-
-    await db.transfer_userbot_session(uid, target_id)
-    await state.clear()
-
-    await message.answer(
-        f"🎁 *Userbot Successfully Gifted!*\n\n"
-        f"🆔 Userbot ID: `{ub_id}`\n"
-        f"New owner: *{target['full_name']}* (`{target_id}`)\n\n"
-        "Userbot korang dah dipindahkan. 🙌",
-        parse_mode="Markdown",
-        reply_markup=kedai_menu_kb(),
-    )
-
-
-# ─────────────────────────────────────────────
-# 🏠 LAMAN UTAMA
-# ─────────────────────────────────────────────
 
 @router.message(F.text == "🏠 Back To Home")
 async def msg_laman_utama(message: Message, state: FSMContext):
