@@ -283,8 +283,9 @@ class handler(BaseHTTPRequestHandler):
                     "status": "healthy",
                     "database_ready": True,
                     "persistent_fsm": True,
-                    "customer_payments_enabled": False,
-                    "owner_live_qr_available": True,
+                    "customer_payments_enabled": bool(env("ADMIN_ID") and os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets", "payment", "qr.jpg"))),
+                    "wallet_reload_only": True,
+                    "paid_plans_enabled": False,
                     "promotion_enabled": False,
                     "timestamp": utc_now(),
                 })
