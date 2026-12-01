@@ -17,22 +17,8 @@ async def _build_status_text(uid: int) -> str:
     settings = await db.get_promo_settings(uid)
     userbot  = await db.get_userbot(uid)
 
-    ub_id = "Not Set"
-    acc_health = "⚫ Belum Connect"
-
-    if session:
-        ub_id = session.get("userbot_id", "") or (userbot["userbot_id"] if userbot else "Not Set")
-        health = await check_account_health(session.get("session_string", ""))
-        if health == "aktif":
-            acc_health = "🟢 Active"
-        elif health == "flood":
-            acc_health = "⚠️ FloodWait"
-        elif health == "banned":
-            acc_health = "🔴 Banned / Restricted"
-        elif health == "sesi_tamat":
-            acc_health = "🔴 Session Expired"
-        else:
-            acc_health = "🔴 Unknown Error"
+    ub_id = userbot["userbot_id"] if userbot else "Not Set"
+    acc_health = "🔒 Sambungan dihentikan sementara"
 
     # ── Delay & promote status ──
     if settings:
@@ -101,7 +87,7 @@ async def _build_status_text(uid: int) -> str:
         email = await db.get_backup_email(uid)
     except Exception:
         pass
-    email_label = email if email else "Not Set"
+    email_label = "Recovery disabled — unverified"
 
     # ── Subscription expiry ──
     from datetime import datetime, timezone, timedelta

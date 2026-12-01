@@ -491,60 +491,13 @@ async def get_leaderboard(limit: int = 10) -> list:
 # ─────────────────────────────────────────────
 
 async def get_session(user_id: int):
-    client = await get_client()
-    res = await client.table("sessions").select("*").eq("user_id", user_id).execute()
-    return res.data[0] if res.data else None
+    # Legacy credentials are quarantined. No account is treated as connected.
+    return None
 
 
-async def save_session(
-    user_id: int,
-    phone: str,
-    session_string: str,
-    tg_username: str = "",
-    userbot_id: str = "",
-):
-    """
-    Simpan atau kemaskini session dalam Supabase.
-
-    Jika sessions.userbot_id column belum wujud, jalankan dalam Supabase SQL Editor:
-        ALTER TABLE sessions ADD COLUMN IF NOT EXISTS userbot_id    TEXT;
-        ALTER TABLE sessions ADD COLUMN IF NOT EXISTS tg_username   TEXT;
-        ALTER TABLE sessions ADD COLUMN IF NOT EXISTS connected_at  TIMESTAMPTZ;
-    """
-    from datetime import datetime, timezone
-    client = await get_client()
-    payload = {
-        "user_id": user_id,
-        "phone_number": phone,
-        "session_string": session_string,
-        "tg_username": tg_username,
-        "connected_at": datetime.now(timezone.utc).isoformat(),
-        "userbot_id": userbot_id,
-    }
-    try:
-        await client.table("sessions").upsert(payload, on_conflict="user_id").execute()
-        logger.info("save_session OK uid=%s userbot_id=%s", user_id, userbot_id or "kosong")
-    except Exception as e:
-        # Column optional (userbot_id/tg_username/connected_at) mungkin belum wujud
-        logger.error(
-            "save_session PENUH gagal uid=%s: %s\n"
-            "  ⚠️  KRITIS: sessions.userbot_id TIDAK DISIMPAN!\n"
-            "  Jalankan migration SQL dalam Supabase:\n"
-            "    ALTER TABLE sessions ADD COLUMN IF NOT EXISTS userbot_id   TEXT;\n"
-            "    ALTER TABLE sessions ADD COLUMN IF NOT EXISTS tg_username  TEXT;\n"
-            "    ALTER TABLE sessions ADD COLUMN IF NOT EXISTS connected_at TIMESTAMPTZ;\n"
-            "  Fallback: menyimpan session tanpa userbot_id...",
-            user_id, e,
-        )
-        try:
-            await client.table("sessions").upsert(
-                {"user_id": user_id, "phone_number": phone, "session_string": session_string},
-                on_conflict="user_id",
-            ).execute()
-            logger.warning("save_session FALLBACK OK uid=%s — USERBOT_ID HILANG dari sessions", user_id)
-        except Exception as e2:
-            logger.error("save_session FALLBACK juga gagal uid=%s: %s", user_id, e2)
-            raise
+async def save_session(user_id: int, phone: str, session_string: str,
+                       tg_username: str = "", userbot_id: str = ""):
+    raise RuntimeError("Legacy session storage disabled")
 
 
 async def ensure_userbot_registered(user_id: int, userbot_id: str) -> bool:
@@ -580,84 +533,15 @@ async def ensure_userbot_registered(user_id: int, userbot_id: str) -> bool:
 
 
 async def delete_session(user_id: int):
-    client = await get_client()
-    await client.table("sessions").delete().eq("user_id", user_id).execute()
+    raise RuntimeError("Session revocation must be performed in Telegram Settings > Devices")
 
 
 async def get_session_by_userbot_id(userbot_id: str):
-    """
-    Cari session berdasarkan userbot_id — dual-lookup:
-      Kaedah 1: sessions.userbot_id (jika column wujud)
-      Kaedah 2: userbots.owner_id → sessions (backup jika sessions column kosong)
-    """
-    client = await get_client()
-
-    # ── Kaedah 1: sessions.userbot_id ──
-    try:
-        res = await client.table("sessions").select("*").eq("userbot_id", userbot_id).execute()
-        if res.data:
-            logger.info("get_session_by_userbot_id FOUND (kaedah 1 — sessions): ub_id=%s uid=%s",
-                        userbot_id, res.data[0].get("user_id"))
-            return res.data[0]
-        logger.info("get_session_by_userbot_id kaedah 1 — tiada result untuk ub_id=%s", userbot_id)
-    except Exception as e:
-        logger.warning("get_session_by_userbot_id kaedah 1 gagal (column mungkin belum wujud): %s", e)
-
-    # ── Kaedah 2: userbots registry → sessions ──
-    try:
-        ub_res = await client.table("userbots").select("owner_id").eq("userbot_id", userbot_id).execute()
-        if ub_res.data:
-            owner_id = ub_res.data[0]["owner_id"]
-            logger.info("get_session_by_userbot_id kaedah 2 — userbots registry: ub_id=%s → uid=%s",
-                        userbot_id, owner_id)
-            session = await get_session(owner_id)
-            if session:
-                # Patch userbot_id ke dalam dict jika column sessions tidak simpan ia
-                if not session.get("userbot_id"):
-                    session["userbot_id"] = userbot_id
-                    logger.info("get_session_by_userbot_id PATCH userbot_id ke session uid=%s", owner_id)
-                return session
-            logger.warning("get_session_by_userbot_id kaedah 2 — userbots ada tapi session tiada uid=%s", owner_id)
-        else:
-            logger.warning("get_session_by_userbot_id kaedah 2 — userbots tiada ub_id=%s", userbot_id)
-    except Exception as e:
-        logger.warning("get_session_by_userbot_id kaedah 2 gagal: %s", e)
-
-    logger.error("get_session_by_userbot_id TIDAK DIJUMPAI: ub_id=%s — semua kaedah gagal", userbot_id)
     return None
 
 
 async def transfer_userbot_session(from_user_id: int, to_user_id: int):
-    """Pindah session (termasuk userbot_id) dari satu user ke user lain."""
-    client = await get_client()
-    session = await get_session(from_user_id)
-    if not session:
-        return
-    new_session_payload = {
-        "user_id": to_user_id,
-        "phone_number": session.get("phone_number", ""),
-        "session_string": session.get("session_string", ""),
-        "tg_username": session.get("tg_username", ""),
-        "userbot_id": session.get("userbot_id", ""),
-        "connected_at": session.get("connected_at"),
-    }
-    try:
-        await client.table("sessions").upsert(new_session_payload, on_conflict="user_id").execute()
-        logger.info("transfer_userbot_session: upsert baru OK from=%s to=%s", from_user_id, to_user_id)
-    except Exception as e:
-        logger.error("transfer_userbot_session: upsert gagal — session TIDAK dipindah! from=%s to=%s: %s",
-                     from_user_id, to_user_id, e)
-        raise
-    await delete_session(from_user_id)
-    logger.info("transfer_userbot_session: session lama dipadam from=%s", from_user_id)
-    # Kemaskini userbots.owner_id supaya canonical source konsisten
-    try:
-        await client.table("userbots").update(
-            {"owner_id": to_user_id}
-        ).eq("owner_id", from_user_id).execute()
-        logger.info("transfer_userbot_session: userbots.owner_id %s → %s", from_user_id, to_user_id)
-    except Exception as e:
-        logger.warning("transfer_userbot_session: userbots update gagal: %s", e)
+    raise RuntimeError("Session transfer disabled")
 
 
 # ─────────────────────────────────────────────
@@ -863,7 +747,7 @@ async def get_all_sessions() -> list:
     client = await get_client()
     res = (
         await client.table("sessions")
-        .select("user_id, phone_number, connected_at")
+        .select("user_id, userbot_id, connected_at")
         .order("connected_at", desc=True)
         .execute()
     )
@@ -1518,33 +1402,12 @@ async def set_notif_status(user_id: int, aktif: bool) -> bool:
 # ─────────────────────────────────────────────
 
 async def get_backup_email(user_id: int):
-    try:
-        client = await get_client()
-        res = await client.table("sessions").select("backup_email").eq("user_id", user_id).execute()
-        if not res.data:
-            return None
-        return res.data[0].get("backup_email")
-    except Exception as e:
-        logger.warning("get_backup_email error uid=%s: %s", user_id, e)
-        return None
+    # Stored addresses are unverified and not used for recovery.
+    return None
 
 
 async def set_backup_email(user_id: int, email: str) -> bool:
-    try:
-        client = await get_client()
-        await client.table("sessions").update({"backup_email": email}).eq("user_id", user_id).execute()
-        return True
-    except Exception as e:
-        logger.warning("set_backup_email error uid=%s: %s", user_id, e)
-        return False
-
-
-# ─────────────────────────────────────────────
-# REFERRALS
-# ─────────────────────────────────────────────
-
-def _make_ref_code(user_id: int) -> str:
-    return f"REF-{user_id}"
+    return False
 
 
 async def get_referral_code(user_id: int) -> str:

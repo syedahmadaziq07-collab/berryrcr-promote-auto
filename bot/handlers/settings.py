@@ -94,105 +94,13 @@ async def cb_notif_off(callback: CallbackQuery):
 # 📧 EMEL SANDARAN
 # ─────────────────────────────────────────────
 
-@router.callback_query(F.data == "email_menu")
-async def cb_email_menu(callback: CallbackQuery):
-    await callback.answer()
-    uid   = callback.from_user.id
-    email = await db.get_backup_email(uid)
-    emel_display = f"`{email}`" if email else "_Not set yet_"
-
-    await callback.message.edit_text(
-        "📩 *Backup Email*\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"Current email: {emel_display}\n\n"
-        "This email is used to receive your backup token if you ever lose access.",
-        parse_mode="Markdown",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="✏️ Set Email", callback_data="email_set")],
-            [InlineKeyboardButton(text="⬅️ Back", callback_data="main_menu")],
-        ]),
-    )
-
-
-@router.callback_query(F.data == "email_set")
-async def cb_email_set(callback: CallbackQuery, state: FSMContext):
-    await callback.answer()
-    await callback.message.edit_text(
-        "📩 *Set Backup Email*\n\n"
-        "Send your email address:\n"
-        "e.g. `nama@email.com`",
-        parse_mode="Markdown",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="❌ Cancel", callback_data="email_menu")]
-        ]),
-    )
-    await state.set_state(SettingsExtraFSM.waiting_email)
-
+@router.callback_query(F.data.in_({"email_menu", "email_set"}))
+async def cb_email_suspended(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.answer("Backup Email belum tersedia.", show_alert=True)
+    await callback.message.answer("Backup Email ditutup sehingga pengesahan pemilikan email tersedia. Jangan kongsi kod login.")
 
 @router.message(SettingsExtraFSM.waiting_email)
 async def process_email(message: Message, state: FSMContext):
     await state.clear()
-    uid   = message.from_user.id
-    email = message.text.strip() if message.text else ""
-
-    if not EMAIL_REGEX.match(email):
-        await message.answer(
-            "⚠️ Invalid email format.\n\ne.g. `nama@email.com`\n\nTry again:",
-            parse_mode="Markdown",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="❌ Cancel", callback_data="email_menu")]
-            ]),
-        )
-        await state.set_state(SettingsExtraFSM.waiting_email)
-        return
-
-    ok = await db.set_backup_email(uid, email)
-    if ok:
-        # Ambil userbot_id dan username untuk body email
-        userbot_id = ""
-        username   = message.from_user.username or ""
-        try:
-            session = await db.get_session(uid)
-            if session:
-                userbot_id = session.get("userbot_id") or ""
-            if not userbot_id:
-                userbot = await db.get_userbot(uid)
-                if userbot:
-                    userbot_id = userbot.get("userbot_id") or ""
-        except Exception as e:
-            logger.warning("[SETTINGS] gagal ambil userbot_id untuk email uid=%s: %s", uid, e)
-
-        sent = await send_confirmation_email(
-            to_email=email,
-            user_id=uid,
-            userbot_id=userbot_id,
-            username=username,
-        )
-
-        if sent:
-            await message.answer(
-                f"✅ *Backup email saved!*\n\n"
-                f"📩 `{email}`\n\n"
-                f"_Confirmation email dah dihantar ke inbox korang. Semak juga folder Spam._",
-                parse_mode="Markdown",
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                    [InlineKeyboardButton(text="⬅️ Back", callback_data="main_menu")]
-                ]),
-            )
-        else:
-            await message.answer(
-                f"✅ Backup email saved.\n\n"
-                f"📩 `{email}`\n\n"
-                f"⚠️ Confirmation email gagal dihantar. Admin sedang semak email server.",
-                parse_mode="Markdown",
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                    [InlineKeyboardButton(text="⬅️ Back", callback_data="main_menu")]
-                ]),
-            )
-    else:
-        await message.answer(
-            "❌ Failed to save email. Make sure your account is connected first.",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="⬅️ Back", callback_data="email_menu")]
-            ]),
-        )
+    await message.answer("Backup Email belum tersedia. Email yang dihantar tidak digunakan untuk recovery.")

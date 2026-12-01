@@ -17,40 +17,24 @@ from utils.id_normalizer import normalize_telegram_id, telethon_to_telegram, is_
 logger = logging.getLogger(__name__)
 
 
-async def create_client(user_id: int) -> TelegramClient:
-    client = TelegramClient(StringSession(), API_ID, API_HASH)
-    await client.connect()
-    return client
+async def create_client(user_id: int):
+    raise RuntimeError("Account login disabled")
 
 
-async def create_client_from_session(session_string: str) -> TelegramClient:
-    client = TelegramClient(StringSession(session_string), API_ID, API_HASH)
-    await client.connect()
-    return client
+async def create_client_from_session(session_string: str):
+    raise RuntimeError("Legacy session use disabled")
 
 
-async def send_code(client: TelegramClient, phone: str) -> str:
-    masked = phone[:4] + "****" if len(phone) > 4 else "****"
-    logger.info("send_code_request → phone=%s", masked)
-    result = await client.send_code_request(phone)
-    logger.info("send_code_request OK → phone=%s hash_prefix=%s", masked, result.phone_code_hash[:6])
-    return result.phone_code_hash
+async def send_code(client, phone: str):
+    raise RuntimeError("OTP collection disabled")
 
 
-async def sign_in(client: TelegramClient, phone: str, code: str, phone_code_hash: str):
-    masked = phone[:4] + "****" if len(phone) > 4 else "****"
-    logger.info("sign_in attempt → phone=%s", masked)
-    try:
-        await client.sign_in(phone=phone, code=code, phone_code_hash=phone_code_hash)
-        logger.info("sign_in SUCCESS → phone=%s", masked)
-        return "success"
-    except SessionPasswordNeededError:
-        logger.info("sign_in → 2FA diperlukan phone=%s", masked)
-        return "2fa_required"
+async def sign_in(client, phone: str, code: str, phone_code_hash: str):
+    raise RuntimeError("Account login disabled")
 
 
-async def get_session_string(client: TelegramClient) -> str:
-    return client.session.save()
+async def get_session_string(client):
+    raise RuntimeError("Session export disabled")
 
 
 def _entity_type(entity) -> str:
