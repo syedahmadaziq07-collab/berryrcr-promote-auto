@@ -194,15 +194,22 @@ async def msg_leaderboard(message: Message):
 # Do not collect new money until account-security and service-readiness checks pass.
 PAYMENT_MAINTENANCE = "Pembelian baharu ditutup sementara. Jika sudah bayar, hubungi admin untuk semakan."
 
-def _reload_catalog_text():
+def _owner_payment_allowed(user_id, chat):
+    return bool(ADMIN_ID and user_id == ADMIN_ID and chat and chat.type == "private" and chat.id == ADMIN_ID)
+
+
+def _reload_catalog_text(owner=False):
     lines = ["💳 Reload Syiling", "", "Pakej rasmi:"]
     for pkg in COIN_TOPUP_PACKAGES:
         lines.append(f"• {pkg['coins']:,} Syiling — RM{pkg['price_rm']:.2f}")
-    lines.extend(["", "Pembayaran baharu belum tersedia. Tiada bayaran diperlukan.", "Jika sudah bayar sebelum ini, hubungi admin untuk semakan."])
+    if owner:
+        lines.extend(["", "QR dan wallet sebenar tersedia kepada owner untuk pengesahan.", "Userbot dan promosi belum aktif. Jangan buat bayaran jika tidak mahu reload sebenar."])
+    else:
+        lines.extend(["", "Pembayaran baharu belum tersedia. Tiada bayaran diperlukan.", "Jika sudah bayar sebelum ini, hubungi admin untuk semakan."])
     return "\n".join(lines)
 
 
-async def _show_open_order(message, bot, order, state):
+async def _show_open_order(message, bot, order, state, owner_payment=False):
     oid = order["order_id"]
     status = order["status"]
     if status == "waiting_approval":
@@ -211,6 +218,12 @@ async def _show_open_order(message, bot, order, state):
     if status == "awaiting_receipt":
         await state.set_state(TopupFSM.waiting_receipt)
         await message.answer(f"Pesanan {oid}: sila hantar gambar resit pembayaran.")
+        return
+    if owner_payment:
+        if not os.path.isfile(QR_PATH):
+            await message.answer("QR tidak ditemui. Jangan bayar. Boleh batalkan pesanan.", reply_markup=topup_payment_kb(oid))
+            return
+        await message.answer_photo(FSInputFile(QR_PATH), caption=f"Order {oid}\n{order['coins']:,} Syiling | RM{float(order['amount_rm']):.2f}\nBayaran sebenar; userbot dan promosi masih belum aktif. Hanya bayar jika mahu reload sebenar.", reply_markup=topup_payment_kb(oid))
         return
     # Existing pending orders: no new payment during maintenance.
     await message.answer(
@@ -225,10 +238,10 @@ async def msg_topup(message: Message, state: FSMContext, bot: Bot):
     try:
         order = await db.get_open_topup(message.from_user.id)
         if order:
-            await _show_open_order(message, bot, order, state)
+            await _show_open_order(message, bot, order, state, _owner_payment_allowed(message.from_user.id, message.chat))
         else:
             await state.clear()
-            await message.answer(_reload_catalog_text(), reply_markup=topup_packages_inline_kb())
+            await message.answer(_reload_catalog_text(_owner_payment_allowed(message.from_user.id, message.chat)), reply_markup=topup_packages_inline_kb())
     except Exception:
         logger.exception("Reload lookup failed")
         await message.answer("Ralat semakan pesanan. Sila hubungi admin.")
@@ -245,11 +258,12 @@ async def cb_topup_pkg(callback: CallbackQuery, state: FSMContext):
         await callback.message.answer("Pakej tidak sah. Pilih Reload Syiling semula.")
         return
     amount = pkg["price_rm"]
+    owner = _owner_payment_allowed(callback.from_user.id, callback.message.chat)
     text = (
         f"🧾 Order Summary\n━━━━━━━━━━━━━━━\n\n"
         f"Item: Coin Reload\nPackage: {coins:,} Syiling\n"
         f"Price: RM{amount:.2f}\nTotal: RM{amount:.2f}\n\n"
-        "Pembayaran belum tersedia. Jangan buat bayaran sehingga servis dibuka."
+        + ("QR sebenar untuk owner. Userbot dan promosi belum tersedia." if owner else "Pembayaran belum tersedia. Jangan buat bayaran sehingga servis dibuka.")
     )
     await callback.message.edit_text(text, reply_markup=topup_order_summary_kb(coins, amount))
 
@@ -257,15 +271,35 @@ async def cb_topup_pkg(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data.startswith("topup_proceed:"))
 async def cb_topup_proceed(callback: CallbackQuery, state: FSMContext, bot: Bot):
     await callback.answer()
+    uid = callback.from_user.id
+    owner = _owner_payment_allowed(uid, callback.message.chat)
     try:
-        order = await db.get_open_topup(callback.from_user.id)
+        order = await db.get_open_topup(uid)
         if order:
-            await _show_open_order(callback.message, bot, order, state)
-        else:
-            await callback.message.answer("QR belum tersedia kerana sambungan userbot belum disahkan. Tiada pesanan atau bayaran baharu dibuat.", reply_markup=kedai_menu_kb())
-    except Exception:
-        logger.exception("Topup lookup failed")
-        await callback.message.answer("Ralat semakan pesanan. Sila hubungi admin.")
+            await _show_open_order(callback.message, bot, order, state, owner)
+            return
+        if not owner:
+            await callback.message.answer(PAYMENT_MAINTENANCE, reply_markup=kedai_menu_kb())
+            return
+        if not os.path.isfile(QR_PATH):
+            await callback.message.answer("QR tidak ditemui. Tiada order dibuat.")
+            return
+        try:
+            _, raw_coins, _ = callback.data.split(":")
+            coins = int(raw_coins)
+            if not any(p["coins"] == coins for p in COIN_TOPUP_PACKAGES):
+                raise ValueError()
+        except ValueError:
+            await callback.message.answer("Pakej tidak sah. Pilih semula.")
+            return
+        order = await db.open_topup(uid, callback.from_user.username or str(uid), coins, "ORD" + uuid.uuid4().hex[:12].upper())
+        if not order:
+            await callback.message.answer("Order tidak dapat disahkan. Jangan bayar.")
+            return
+        await _show_open_order(callback.message, bot, order, state, True)
+    except Exception as exc:
+        logger.error("Topup lookup or creation failed: %s", type(exc).__name__)
+        await callback.message.answer("Ralat semakan pesanan. Jangan bayar sehingga order disahkan.")
 
 
 @router.callback_query(F.data.startswith("topup_paid:"))

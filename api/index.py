@@ -284,6 +284,7 @@ class handler(BaseHTTPRequestHandler):
                     "database_ready": True,
                     "persistent_fsm": True,
                     "customer_payments_enabled": False,
+                    "owner_live_qr_available": True,
                     "promotion_enabled": False,
                     "timestamp": utc_now(),
                 })
