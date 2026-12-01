@@ -63,8 +63,8 @@ def topup_packages_reply_kb() -> ReplyKeyboardMarkup:
 def buy_userbot_lifetime_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
-            text="✅ Confirm — Beli Userbot (300 Syiling)",
-            callback_data="buy_userbot_lifetime_confirm",
+            text="Tempah tanpa bayaran (300 Syiling apabila tersedia)",
+            callback_data="reserve_userbot_lifetime",
         )],
         [InlineKeyboardButton(text="❌ Batal", callback_data="beli_userbot_cancel")],
     ])
@@ -94,6 +94,7 @@ def tambah_bulan_plans_kb() -> InlineKeyboardMarkup:
             text="👑 PRO — 600 Syiling / bulan",
             callback_data="buy_plan_select_renew:PRO",
         )],
+        [InlineKeyboardButton(text="💎 PREMIUM — 1,000 Syiling / bulan", callback_data="buy_plan_select_renew:PREMIUM")],
         [InlineKeyboardButton(text="❌ Batal", callback_data="tambah_bulan_cancel")],
     ])
 
@@ -125,8 +126,8 @@ def plan_duration_kb(plan_key: str, context: str) -> InlineKeyboardMarkup:
 def plan_confirm_final_kb(context: str, plan_key: str, months: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
-            text="✅ Confirm",
-            callback_data=f"plan_final:{context}:{plan_key}:{months}",
+            text="Tempah tanpa bayaran",
+            callback_data=f"reserve_plan:{context}:{plan_key}:{months}",
         )],
         [InlineKeyboardButton(
             text="⬅️ Back",

@@ -78,7 +78,7 @@ def _confirm_text(plan_key: str, months: int, balance: int) -> str:
         f"🪙 Total:\n*{total:,} Syiling*\n\n"
         "━━━━━━━━━━━━━━━\n"
         f"💰 Wallet:\n*{balance:,} Syiling*\n\n"
-        f"📌 Balance After:\n*{max(0, after):,} Syiling*"
+        f"📌 Baki selepas tempahan:\n*{balance:,} Syiling*\n\nTempahan percuma sahaja. Tiada potongan baki atau tempoh aktif. Servis belum tersedia."
     )
 
 
@@ -97,7 +97,7 @@ async def cb_plan_dur(callback: CallbackQuery):
         await callback.answer("⚠️ Ralat data.", show_alert=True)
         return
 
-    if plan_key not in PLAN_COINS:
+    if plan_key not in PLAN_COINS or months not in range(1, 13):
         await callback.answer("⚠️ Pelan tidak sah.", show_alert=True)
         return
 
@@ -107,11 +107,7 @@ async def cb_plan_dur(callback: CallbackQuery):
     text    = _confirm_text(plan_key, months, balance)
 
     if balance < total:
-        text += (
-            f"\n\n❌ *Baki tak cukup bro!*\n"
-            f"Perlu lagi *{total - balance:,} Syiling*.\n"
-            "Reload via 🪙 Reload Syiling."
-        )
+        text += "\n\nTidak perlu reload untuk tempahan percuma."
 
     await callback.message.edit_text(
         text, parse_mode="Markdown",
@@ -148,3 +144,22 @@ async def cb_plan_dur_back(callback: CallbackQuery):
 async def cb_plan_final(callback: CallbackQuery):
     # Do not charge for time-based service until the connection and delivery are ready.
     await callback.answer("Pembelian dan renewal belum tersedia. Baki tidak ditolak.", show_alert=True)
+
+
+@router.callback_query(F.data.startswith("reserve_plan:"))
+async def reserve_plan(callback: CallbackQuery):
+    await callback.answer()
+    user = callback.from_user
+    if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != user.id:
+        return
+    try:
+        _, context, plan, raw = callback.data.split(":")
+        months = int(raw)
+        if context not in {"buy", "act", "sub", "renew"} or plan not in PLAN_COINS or not 1 <= months <= 12:
+            raise ValueError()
+        await db.ensure_user(user.id, user.username or "", user.full_name or "")
+        cost = await db.reserve_service(user.id, "plan", plan, months)
+        await callback.message.answer(f"Tempahan {plan} ({months} bulan) direkodkan. Harga asal: {cost:,} Syiling. Tiada debit atau perubahan expiry. Pelan belum aktif.", reply_markup=kedai_menu_kb())
+    except Exception as exc:
+        logger.error("Plan reservation failed: %s", type(exc).__name__)
+        await callback.message.answer("Tempahan belum disahkan. Cuba semula; tiada baki ditolak.")

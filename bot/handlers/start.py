@@ -57,7 +57,7 @@ def _build_welcome(
         f"━━━━━━━━━━━━━━━\n\n"
         f"⚙️ <b>Status Perkhidmatan</b>\n\n"
         f"• Flow asal: Reload Syiling → Buy Userbot → Setup Month &amp; Plan → Create Userbot → Control Panel → Start Promote.\n"
-        f"• Reload wallet tersedia. Pembelian userbot, subscription dan promosi belum tersedia. Jangan reload untuk membeli pelan sekarang.\n"
+        f"• Reload wallet dan tempahan pelan percuma tersedia. Pembelian berbayar dan promosi belum tersedia. Jangan reload untuk membeli pelan sekarang.\n"
         f"• Jangan hantar OTP, kata laluan Telegram atau session string.\n"
         f"• Jika sudah membuat bayaran, hubungi admin untuk semakan.\n\n"
         f"━━━━━━━━━━━━━━━\n\n"

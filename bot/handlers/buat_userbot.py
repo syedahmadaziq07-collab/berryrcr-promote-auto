@@ -4,7 +4,7 @@ from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 import database as db
-from keyboards import main_menu_kb, buat_userbot_kb
+from keyboards import main_menu_kb, buat_userbot_kb, plan_duration_kb, tambah_bulan_plans_kb
 from services import scheduler_service
 
 router = Router()
@@ -41,7 +41,7 @@ async def msg_buat_userbot(message: Message, state: FSMContext):
         return
     await message.answer("Userbot belum dibeli. Semak Shop Zone. Pembelian belum tersedia.", reply_markup=main_menu_kb())
 
-@router.callback_query(F.data.in_({"buat_sambung_akaun", "transfer_userbot_start", "act_plan_select", "activate_plus", "activate_pro", "activate_premium", "confirm_activate_plus", "confirm_activate_pro", "confirm_activate_premium"}))
+@router.callback_query(F.data.in_({"buat_sambung_akaun", "transfer_userbot_start", "confirm_activate_plus", "confirm_activate_pro", "confirm_activate_premium"}))
 async def cb_account_suspended(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await callback.answer("Fungsi ditutup sementara.", show_alert=True)
@@ -67,3 +67,13 @@ async def cb_disconnect(callback: CallbackQuery, state: FSMContext):
         "buka Telegram Settings > Devices dan tamatkan sesi yang tidak dikenali atau sesi bot lama.",
         reply_markup=main_menu_kb(),
     )
+
+
+@router.callback_query(F.data.in_({"activate_plus","activate_pro","activate_premium","act_plan_select"}))
+async def select_reservation_plan(callback: CallbackQuery):
+    await callback.answer()
+    if callback.data == "act_plan_select":
+        await callback.message.answer("Pilih pelan untuk tempahan percuma.", reply_markup=tambah_bulan_plans_kb())
+        return
+    plan = callback.data.split("_",1)[1].upper()
+    await callback.message.answer("Pilih tempoh tempahan percuma. Tiada potongan baki atau pengaktifan pelan.", reply_markup=plan_duration_kb(plan,"act"))

@@ -1682,3 +1682,14 @@ async def get_all_active_safe_modes() -> list:
     except Exception as e:
         logger.warning("get_all_active_safe_modes error: %s", e)
         return []
+
+
+async def reserve_service(user_id: int, kind: str, plan: str, months: int):
+    client = await get_client()
+    rate = {"LIFETIME": 300, "PLUS": 300, "PRO": 600, "PREMIUM": 1000}[plan]
+    cost = rate if kind == "lifetime" else rate * months
+    await client.table("service_reservations").upsert({
+        "user_id": user_id, "kind": kind, "plan": plan, "months": months,
+        "quoted_coins": cost, "updated_at": datetime.now(timezone.utc).isoformat(),
+    }, on_conflict="user_id,kind").execute()
+    return cost

@@ -426,7 +426,7 @@ async def msg_beli_userbot(message: Message, state: FSMContext):
         "✅ 1 slot userbot kekal\n"
         "✅ Tiada expiry date\n"
         "✅ Bayar sekali, milik selamanya\n"
-        "✅ Boleh sambung akaun Telegram sendiri\n\n"
+        "Status: Sambungan akaun dan auto-promote belum tersedia.\nTempahan percuma; tiada syiling ditolak.\n\n"
         "━━━━━━━━━━━━━━━\n"
         "💡 _Nak auto promote? Aktifkan PLUS/PRO berasingan_\n"
         "_via 🛠️ Setup Month & Plan selepas beli userbot._"
@@ -444,7 +444,25 @@ _processing_buy_confirm: set[int] = set()
 @router.callback_query(F.data == "buy_userbot_lifetime_confirm")
 async def cb_buy_userbot_lifetime_confirm(callback: CallbackQuery):
     # Keep existing entitlement display available; do not sell unavailable service.
-    await callback.answer("Pembelian userbot belum tersedia. Baki tidak ditolak.", show_alert=True)
+    await callback.answer("Pembelian berbayar belum tersedia. Buka menu Buy Userbot untuk tempahan percuma.", show_alert=True)
+
+
+@router.callback_query(F.data == "reserve_userbot_lifetime")
+async def reserve_lifetime(callback: CallbackQuery):
+    await callback.answer()
+    user = callback.from_user
+    if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != user.id:
+        return
+    try:
+        await db.ensure_user(user.id, user.username or "", user.full_name or "")
+        if await db.get_userbot(user.id):
+            await callback.message.answer("Anda sudah memiliki userbot. Tiada tempahan baharu diperlukan.")
+            return
+        await db.reserve_service(user.id, "lifetime", "LIFETIME", 0)
+        await callback.message.answer("Tempahan Lifetime direkodkan. Harga asal: 300 Syiling. Tiada debit, tiada pembelian sebenar. Sambungan akaun belum tersedia.", reply_markup=kedai_menu_kb())
+    except Exception as exc:
+        logger.error("Reservation failed: %s", type(exc).__name__)
+        await callback.message.answer("Tempahan belum disahkan. Cuba semula; tiada baki ditolak.")
 
 
 @router.callback_query(F.data == "beli_userbot_cancel")
@@ -473,7 +491,7 @@ async def cb_beli_userbot_back(callback: CallbackQuery):
         "✅ 1 slot userbot kekal\n"
         "✅ Tiada expiry date\n"
         "✅ Bayar sekali, milik selamanya\n"
-        "✅ Boleh sambung akaun Telegram sendiri\n\n"
+        "Status: Sambungan akaun dan auto-promote belum tersedia.\nTempahan percuma; tiada syiling ditolak.\n\n"
         "━━━━━━━━━━━━━━━\n"
         "💡 _Nak auto promote? Aktifkan PLUS/PRO berasingan_\n"
         "_via 🛠️ Setup Month & Plan selepas beli userbot._"
@@ -774,7 +792,8 @@ async def msg_tambah_bulan(message: Message, state: FSMContext):
             "• Faster & cleaner promote performance\n"
             "• Future premium feature unlock 🔥\n\n"
             "━━━━━━━━━━━━━━━\n"
-            "Pilih plan yang sesuai untuk bisnes kau 👇"
+            "💎 *PLAN PREMIUM — 1,000 Syiling / bulan*\n\n"
+            "Status: Tempahan percuma sahaja. Tiada potongan syiling atau perubahan tarikh tamat.\nPilih pelan 👇"
         )
         await message.answer(text, parse_mode="Markdown", reply_markup=tambah_bulan_plans_kb())
 
@@ -791,8 +810,8 @@ async def msg_tambah_bulan(message: Message, state: FSMContext):
 # ⏳ TAMBAH BULAN — Langkah 2: Pilih Plan → Pilih Tempoh
 # ─────────────────────────────────────────────
 
-_PLAN_ICON_RENEW  = {"PLUS": "⚡ PLUS", "PRO": "👑 PRO"}
-_PLAN_COINS_RENEW = {"PLUS": 300, "PRO": 600}
+_PLAN_ICON_RENEW  = {"PLUS": "⚡ PLUS", "PRO": "👑 PRO", "PREMIUM": "💎 PREMIUM"}
+_PLAN_COINS_RENEW = {"PLUS": 300, "PRO": 600, "PREMIUM": 1000}
 
 
 @router.callback_query(F.data.startswith("buy_plan_select_renew:"))
