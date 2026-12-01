@@ -188,6 +188,7 @@ async def database_health_async():
     async with request_client_scope():
         client = await get_client()
         await client.table("bot_users").select("id").limit(1).execute()
+        await client.table("owner_test_orders").select("status").limit(1).execute()
 
 
 async def cron_promote_async():
@@ -195,7 +196,8 @@ async def cron_promote_async():
     try:
         return {
             "ok": True,
-            "message": "cron endpoint alive",
+            "message": "Promotion worker disabled during maintenance",
+            "promotion_enabled": False,
             "bot_ready": True,
         }
     finally:
@@ -280,6 +282,9 @@ class handler(BaseHTTPRequestHandler):
                 self.send_json(200, {
                     "status": "healthy",
                     "database_ready": True,
+                    "owner_test_mode": True,
+                    "customer_payments_enabled": False,
+                    "promotion_enabled": False,
                     "timestamp": utc_now(),
                 })
             except Exception as exc:
