@@ -395,24 +395,22 @@ async def cb_topup_cancel(callback: CallbackQuery, state: FSMContext):
 
 async def _show_userbot_purchase_preview(message, uid: int):
     existing = await db.get_userbot(uid)
-    if existing:
-        await message.answer(
-            f"Userbot ID: {existing.get('userbot_id', 'Tiada')}\n"
-            "Slot sedia ada dikekalkan. Auto Promote dan pelan berbayar belum tersedia.\n"
-            "Buka Create Userbot untuk semak identiti.",
-            parse_mode=None,
-            reply_markup=main_menu_kb(),
-        )
-        return
-    buttons = []
+    buttons = [
+        [InlineKeyboardButton(text="👥 Manage Group (percuma)", callback_data="groups_manage")],
+        [InlineKeyboardButton(text="✏️ Edit Message (percuma)", callback_data="set_message")],
+    ]
     text = (
-        "Buy Userbot\n\n"
+        "Buy Userbot — akses persediaan percuma\n\n"
         "Harga asal: 300 syiling (lifetime).\n"
-        "Pembelian berbayar belum tersedia. Tiada syiling ditolak.\n"
-        "Auto Promote dan subscription belum tersedia."
+        "Pembelian berbayar, subscription dan Auto Promote belum tersedia.\n"
+        "Tiada bayaran atau syiling diperlukan untuk persediaan.\n\n"
+        "Customer boleh daftar group/channel yang mereka urus dan simpan draf mesej. "
+        "Tiada penghantaran automatik atau akses akaun peribadi."
     )
-    if ADMIN_ID > 0 and uid == ADMIN_ID:
-        text += "\n\nUjian owner: cipta satu slot tanpa bayaran untuk menguji pengesahan identiti sahaja."
+    if existing:
+        text += f"\n\nUserbot ID: {existing.get('userbot_id', 'Tiada')}. Slot sedia ada dikekalkan."
+    elif ADMIN_ID > 0 and uid == ADMIN_ID:
+        text += "\n\nUjian owner: cipta satu slot tanpa bayaran untuk pengesahan identiti sahaja."
         buttons.append([InlineKeyboardButton(text="Cipta slot ujian owner — 0 syiling", callback_data="owner_userbot_trial_confirm")])
     buttons.append([InlineKeyboardButton(text="Kembali", callback_data="beli_userbot_cancel")])
     await message.answer(text, parse_mode=None, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
