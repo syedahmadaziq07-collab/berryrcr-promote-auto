@@ -1,23 +1,19 @@
 import logging
 from aiogram import Router, F
+from html import escape
 from aiogram.types import CallbackQuery, Message, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 import database as db
-from keyboards import back_to_menu_kb, groups_selection_kb
-from services.telethon_service import fetch_user_groups, resolve_entity
+from keyboards import back_to_menu_kb
 
 router = Router()
 logger = logging.getLogger(__name__)
 
 
 class GroupsFSM(StatesGroup):
-    selecting    = State()
     adding_manual = State()
 
-
-_temp_groups: dict = {}
-_temp_selected: dict = {}
 
 
 def _groups_manage_kb() -> InlineKeyboardMarkup:
@@ -29,9 +25,6 @@ def _groups_manage_kb() -> InlineKeyboardMarkup:
         [
             InlineKeyboardButton(text="✂️ Buang Kumpulan",   callback_data="remove_group_menu"),
             InlineKeyboardButton(text="🧹 Kosongkan Semua",  callback_data="clear_groups_confirm"),
-        ],
-        [
-            InlineKeyboardButton(text="🔄 Pilih dari Senarai", callback_data="select_groups_list"),
         ],
         [InlineKeyboardButton(text="🔙 Kembali", callback_data="main_menu")],
     ])
@@ -76,6 +69,9 @@ def _confirm_clear_kb() -> InlineKeyboardMarkup:
 
 @router.callback_query(F.data == "groups_manage")
 async def cb_groups_manage(callback: CallbackQuery, state: FSMContext):
+    if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != callback.from_user.id:
+        await callback.answer("Gunakan chat peribadi bot.", show_alert=True)
+        return
     await callback.answer()
     await state.clear()
     uid    = callback.from_user.id
@@ -95,17 +91,20 @@ async def cb_groups_manage(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "view_groups")
 async def cb_view_groups(callback: CallbackQuery):
+    if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != callback.from_user.id:
+        await callback.answer("Gunakan chat peribadi bot.", show_alert=True)
+        return
     await callback.answer()
     uid    = callback.from_user.id
     groups = await db.get_selected_groups(uid)
 
     if not groups:
         await callback.message.edit_text(
-            "👁️ *SENARAI KUMPULAN AKTIF*\n\n"
+            "👁️ <b>SENARAI KUMPULAN DISIMPAN</b>\n\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "_Tiada kumpulan dipilih._\n"
+            "<i>Tiada kumpulan dipilih.</i>\n"
             "━━━━━━━━━━━━━━━━━━━━",
-            parse_mode="Markdown",
+            parse_mode="HTML",
             reply_markup=_groups_manage_kb(),
         )
         return
@@ -113,17 +112,17 @@ async def cb_view_groups(callback: CallbackQuery):
     lines = []
     for i, g in enumerate(groups, 1):
         title = g.get("group_name") or g.get("group_title") or "Tanpa nama"
-        lines.append(f"{i}. {title}")
+        lines.append(f"{i}. {escape(str(title))}")
 
     text = (
         "👁️ *SENARAI KUMPULAN AKTIF*\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         + "\n".join(lines) + "\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"Jumlah: *{len(groups)} kumpulan dipilih*"
+        f"Jumlah: <b>{len(groups)} kumpulan dipilih</b>"
     )
     await callback.message.edit_text(
-        text, parse_mode="Markdown", reply_markup=_groups_manage_kb()
+        text, parse_mode="HTML", reply_markup=_groups_manage_kb()
     )
 
 
@@ -133,21 +132,17 @@ async def cb_view_groups(callback: CallbackQuery):
 
 @router.callback_query(F.data == "add_group_manual")
 async def cb_add_group_manual(callback: CallbackQuery, state: FSMContext):
-    await callback.answer()
-    uid     = callback.from_user.id
-    session = await db.get_session(uid)
-    if not session:
-        await callback.answer("⚠️ Sila sambung akaun Telegram dahulu!", show_alert=True)
+    if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != callback.from_user.id:
+        await callback.answer("Gunakan chat peribadi bot.", show_alert=True)
         return
-
+    await callback.answer()
     await callback.message.edit_text(
-        "➕ *Tambah Kumpulan Manual*\n\n"
-        "Hantar ID kumpulan atau username:\n\n"
-        "Contoh:\n"
-        "• `-1001234567890`\n"
-        "• `@namagrup`\n\n"
-        "_Bot akan sahkan kumpulan sebelum disimpan._",
-        parse_mode="Markdown",
+        "Tambah Kumpulan Manual\n\n"
+        "1. Pastikan anda admin atau pemilik group/channel.\n"
+        "2. Tambah bot ini sebagai admin dengan izin yang sesuai.\n"
+        "3. Hantar ID group/channel (nombor negatif) atau @username.\n\n"
+        "Ini hanya menyimpan destinasi yang dibenarkan. Auto Promote belum tersedia.",
+        parse_mode=None,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="❌ Batal", callback_data="groups_manage")]
         ]),
@@ -158,95 +153,49 @@ async def cb_add_group_manual(callback: CallbackQuery, state: FSMContext):
 @router.message(GroupsFSM.adding_manual)
 async def process_add_group_manual(message: Message, state: FSMContext):
     await state.clear()
-    uid     = message.from_user.id
-    raw     = message.text.strip()
-    session = await db.get_session(uid)
-
-    if not session:
-        await message.answer(
-            "⚠️ Sila sambung akaun Telegram dahulu!",
-            reply_markup=back_to_menu_kb(),
-        )
+    if not message.from_user or message.chat.type != "private" or message.chat.id != message.from_user.id:
         return
-
-    # ── Validate format sebelum panggil Telethon ──
-    is_numeric = raw.lstrip("-").isdigit()
-    if is_numeric:
-        try:
-            raw_int = int(raw)
-        except ValueError:
-            await message.answer(
-                "❌ *Format ID tidak sah.*\n\nContoh: `-1001234567890` atau `@namagrup`",
-                parse_mode="Markdown",
-                reply_markup=back_to_menu_kb(),
-            )
-            return
-        if raw_int > 0:
-            await message.answer(
-                "❌ *ID ini bukan group/channel.*\n\n"
-                "ID kumpulan mestilah nombor negatif.\n"
-                "Contoh: `-1001234567890`",
-                parse_mode="Markdown",
-                reply_markup=back_to_menu_kb(),
-            )
-            return
-
-    logger.info("[GROUP_ADD] uid=%s raw_input=%s", uid, raw)
-
-    wait = await message.answer("⏳ Menyahkan kumpulan...")
+    uid = message.from_user.id
+    raw = (message.text or "").strip()
+    if raw.startswith("@") and raw[1:].isascii() and raw[1:].replace("_", "").isalnum() and 5 <= len(raw[1:]) <= 32:
+        target = raw
+    elif raw.startswith("-") and raw[1:].isascii() and raw[1:].isdigit() and 1 <= len(raw[1:]) <= 16 and int(raw) < 0:
+        target = int(raw)
+    else:
+        await message.answer("ID atau username tidak sah.", reply_markup=back_to_menu_kb())
+        return
     try:
-        entity = await resolve_entity(session["session_string"], raw)
-        if not entity:
-            await wait.edit_text(
-                "❌ *Kumpulan tidak dijumpai.*\n\n"
-                "Kemungkinan sebab:\n"
-                "• ID atau username tidak betul\n"
-                "• Userbot belum menyertai kumpulan ini\n\n"
-                "_Sila pastikan userbot sudah join kumpulan tersebut._",
-                parse_mode="Markdown",
-                reply_markup=back_to_menu_kb(),
-            )
+        chat = await message.bot.get_chat(target)
+        if chat.type not in ("group", "supergroup", "channel"):
+            await message.answer("Destinasi mestilah group atau channel.", reply_markup=back_to_menu_kb())
             return
-
-        group_id    = str(entity["id"])
-        group_title = entity["title"]
-        group_uname = entity.get("username")
-        target_type = entity.get("target_type", "group")
-        access_hash = entity.get("access_hash")
-        type_icon   = "📢" if target_type == "channel" else ("👥" if target_type == "supergroup" else "💬")
-
-        added = await db.add_single_group(
-            uid, group_id, group_title, group_uname,
-            target_type=target_type,
-            access_hash=str(access_hash) if access_hash else None,
+        bot_member = await message.bot.get_chat_member(chat.id, message.bot.id)
+        user_member = await message.bot.get_chat_member(chat.id, uid)
+        if bot_member.status != "administrator" or user_member.status not in ("creator", "administrator"):
+            await message.answer("Anda dan bot mesti mempunyai akses admin yang sah.", reply_markup=back_to_menu_kb())
+            return
+        if chat.type == "channel" and not getattr(bot_member, "can_post_messages", False):
+            await message.answer("Bot belum diberi kebenaran post pada channel.", reply_markup=back_to_menu_kb())
+            return
+        gid = str(chat.id)
+        saved = await db.get_selected_groups(uid)
+        if any(str(row.get("group_id")) == gid for row in saved):
+            await message.answer("Destinasi sudah ada dalam senarai.", reply_markup=back_to_menu_kb())
+            return
+        added = await db.add_single_group(uid, gid, chat.title or "", chat.username, target_type=chat.type)
+        if not added:
+            await message.answer("Destinasi belum berjaya disimpan. Cuba lagi.", reply_markup=back_to_menu_kb())
+            return
+        await message.answer(
+            f"✅ Destinasi disimpan: {chat.title or gid}\nAuto Promote belum tersedia.",
+            parse_mode=None,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="👥 Urus Kumpulan", callback_data="groups_manage")]
+            ]),
         )
-        if added:
-            await wait.edit_text(
-                f"✅ *Target Berjaya Ditambah!*\n\n"
-                f"{type_icon} {group_title}\n"
-                f"🆔 `{group_id}`\n"
-                f"📌 Jenis: *{target_type}*",
-                parse_mode="Markdown",
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                    [InlineKeyboardButton(text="👥 Urus Kumpulan", callback_data="groups_manage")],
-                    [InlineKeyboardButton(text="🔙 Menu Utama", callback_data="main_menu")],
-                ]),
-            )
-        else:
-            await wait.edit_text(
-                f"ℹ️ *Kumpulan sudah ada dalam senarai.*\n\n{group_title}",
-                parse_mode="Markdown",
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                    [InlineKeyboardButton(text="👥 Urus Kumpulan", callback_data="groups_manage")],
-                ]),
-            )
-    except Exception as e:
-        logger.warning("process_add_group_manual error uid=%s: %s", uid, e)
-        await wait.edit_text(
-            f"❌ *Gagal menambah kumpulan.*\n\nRalat: `{str(e)}`",
-            parse_mode="Markdown",
-            reply_markup=back_to_menu_kb(),
-        )
+    except Exception:
+        logger.warning("Bot API destination verification failed uid=%s", uid)
+        await message.answer("Gagal mengesahkan destinasi. Semak ID dan akses admin bot.", reply_markup=back_to_menu_kb())
 
 
 # ─────────────────────────────────────────────
@@ -255,6 +204,9 @@ async def process_add_group_manual(message: Message, state: FSMContext):
 
 @router.callback_query(F.data == "remove_group_menu")
 async def cb_remove_group_menu(callback: CallbackQuery):
+    if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != callback.from_user.id:
+        await callback.answer("Gunakan chat peribadi bot.", show_alert=True)
+        return
     await callback.answer()
     uid    = callback.from_user.id
     groups = await db.get_selected_groups(uid)
@@ -276,6 +228,9 @@ async def cb_remove_group_menu(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("rm_grp_") & ~F.data.startswith("rm_grp_confirm_"))
 async def cb_rm_grp_ask(callback: CallbackQuery):
+    if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != callback.from_user.id:
+        await callback.answer("Gunakan chat peribadi bot.", show_alert=True)
+        return
     await callback.answer()
     uid      = callback.from_user.id
     group_id = callback.data.replace("rm_grp_", "")
@@ -288,16 +243,19 @@ async def cb_rm_grp_ask(callback: CallbackQuery):
 
     title = group.get("group_name") or group.get("group_title") or "Tanpa nama"
     await callback.message.edit_text(
-        f"✂️ *Buang Kumpulan?*\n\n"
+        f"✂️ <b>Buang Kumpulan?</b>\n\n"
         f"Adakah anda pasti mahu membuang:\n"
-        f"📍 *{title}*",
-        parse_mode="Markdown",
+        f"📍 <b>{escape(str(title))}</b>",
+        parse_mode="HTML",
         reply_markup=_confirm_remove_kb(group_id, title),
     )
 
 
 @router.callback_query(F.data.startswith("rm_grp_confirm_"))
 async def cb_rm_grp_confirm(callback: CallbackQuery):
+    if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != callback.from_user.id:
+        await callback.answer("Gunakan chat peribadi bot.", show_alert=True)
+        return
     await callback.answer()
     uid      = callback.from_user.id
     group_id = callback.data.replace("rm_grp_confirm_", "")
@@ -324,6 +282,9 @@ async def cb_rm_grp_confirm(callback: CallbackQuery):
 
 @router.callback_query(F.data == "clear_groups_confirm")
 async def cb_clear_groups_confirm(callback: CallbackQuery):
+    if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != callback.from_user.id:
+        await callback.answer("Gunakan chat peribadi bot.", show_alert=True)
+        return
     await callback.answer()
     await callback.message.edit_text(
         "🧹 *Kosongkan Semua Kumpulan?*\n\n"
@@ -335,6 +296,9 @@ async def cb_clear_groups_confirm(callback: CallbackQuery):
 
 @router.callback_query(F.data == "clear_groups_do")
 async def cb_clear_groups_do(callback: CallbackQuery):
+    if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != callback.from_user.id:
+        await callback.answer("Gunakan chat peribadi bot.", show_alert=True)
+        return
     await callback.answer()
     uid   = callback.from_user.id
     count = await db.clear_all_groups(uid)
@@ -350,113 +314,22 @@ async def cb_clear_groups_do(callback: CallbackQuery):
 # 🔄 Pilih dari Senarai Kumpulan (existing flow)
 # ─────────────────────────────────────────────
 
-@router.callback_query(F.data == "select_groups_list")
+@router.callback_query(F.data.in_({"select_groups_list", "select_groups"}))
 async def cb_select_groups_list(callback: CallbackQuery, state: FSMContext):
-    await callback.answer()
-    uid     = callback.from_user.id
-    session = await db.get_session(uid)
-    if not session:
-        await callback.answer("⚠️ Sila sambung akaun dahulu!", show_alert=True)
+    if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != callback.from_user.id:
+        await callback.answer("Gunakan chat peribadi bot.", show_alert=True)
         return
-
-    sub = await db.get_active_subscription(uid)
-    if not sub:
-        await callback.answer("⚠️ Sila aktifkan pelan PLUS/PRO dahulu!", show_alert=True)
-        return
-
-    msg = await callback.message.edit_text("⏳ Memuat senarai kumpulan anda...")
-    try:
-        groups = await fetch_user_groups(session["session_string"])
-        if not groups:
-            await msg.edit_text(
-                "ℹ️ Tiada kumpulan ditemui.\n\n"
-                "Pastikan akaun sudah menyertai sekurang-kurangnya satu kumpulan.",
-                reply_markup=back_to_menu_kb(),
-            )
-            return
-
-        _temp_groups[uid]   = groups
-        saved               = await db.get_selected_groups(uid)
-        selected_ids        = {int(row["group_id"]) for row in saved}
-        _temp_selected[uid] = selected_ids
-
-        count = len(selected_ids)
-        await state.set_state(GroupsFSM.selecting)
-        await msg.edit_text(
-            f"👥 *Pilih Kumpulan Promote*\n\n"
-            f"Ditemui *{len(groups)}* kumpulan dalam akaun anda.\n\n"
-            f"Tick ✅ kumpulan yang anda mahu promote, kemudian tekan *💾 Save Selection* untuk simpan.",
-            parse_mode="Markdown",
-            reply_markup=groups_selection_kb(groups, selected_ids),
-        )
-    except Exception as e:
-        logger.error("fetch_user_groups error uid=%s: %s", uid, e)
-        await msg.edit_text(
-            f"❌ Gagal memuat kumpulan: `{str(e)}`",
-            parse_mode="Markdown",
-            reply_markup=back_to_menu_kb(),
-        )
-
-
-@router.callback_query(F.data == "select_groups")
-async def cb_select_groups(callback: CallbackQuery, state: FSMContext):
-    callback.data = "select_groups_list"
-    await cb_select_groups_list(callback, state)
-
-
-@router.callback_query(F.data == "groups_counter_noop")
-async def cb_groups_counter_noop(callback: CallbackQuery):
     await callback.answer()
-
-
-@router.callback_query(F.data.startswith("toggle_group_"))
-async def cb_toggle_group(callback: CallbackQuery):
-    await callback.answer()
-    uid      = callback.from_user.id
-    group_id = int(callback.data.replace("toggle_group_", ""))
-    groups   = _temp_groups.get(uid, [])
-    selected = _temp_selected.get(uid, set())
-
-    if group_id in selected:
-        selected.discard(group_id)
-    else:
-        selected.add(group_id)
-    _temp_selected[uid] = selected
-
-    await callback.message.edit_reply_markup(reply_markup=groups_selection_kb(groups, selected))
-
-
-@router.callback_query(F.data == "save_groups")
-async def cb_save_groups(callback: CallbackQuery, state: FSMContext):
-    uid      = callback.from_user.id
-    groups   = _temp_groups.get(uid, [])
-    selected = _temp_selected.get(uid, set())
-
-    if not selected:
-        await callback.answer(
-            "⚠️ Belum ada kumpulan dipilih!\nTick sekurang-kurangnya satu kumpulan dahulu.",
-            show_alert=True,
-        )
-        return
-
-    await callback.answer("💾 Menyimpan pilihan...")
-    selected_groups = [g for g in groups if g["id"] in selected]
-    await db.save_selected_groups(uid, selected_groups)
-    _temp_groups.pop(uid, None)
-    _temp_selected.pop(uid, None)
     await state.clear()
-
-    count = len(selected_groups)
-    names = "\n".join(
-        f"  • {g.get('title', 'Tanpa nama')[:35]}"
-        for g in selected_groups[:10]
-    )
-    extra = f"\n  _...dan {count - 10} lagi_" if count > 10 else ""
-
     await callback.message.edit_text(
-        f"✅ *{count} kumpulan berjaya dipilih untuk promote!*\n\n"
-        f"{names}{extra}\n\n"
-        f"_Tekan 🚀 Start Promote dalam Control Panel untuk mula._",
-        parse_mode="Markdown",
+        "Bot tidak membaca senarai group akaun peribadi. "
+        "Gunakan Tambah Kumpulan untuk mengesahkan group/channel yang anda urus.",
+        parse_mode=None,
         reply_markup=_groups_manage_kb(),
     )
+
+
+@router.callback_query(F.data.in_({"groups_counter_noop", "save_groups"}) | F.data.startswith("toggle_group_"))
+async def cb_old_group_selection(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.answer("Menu lama tidak lagi digunakan. Buka Manage Group semula.", show_alert=True)
