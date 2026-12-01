@@ -41,7 +41,7 @@ QR_PATH = os.path.join(_ROOT, "assets", "payment", "qr.jpg")
 
 def _ensure_qr_dir() -> None:
     """Pastikan folder assets/payment wujud. Log amaran jika QR belum diupload."""
-    os.makedirs(os.path.join(_ROOT, "assets", "payment"), exist_ok=True)
+    # Vercel deployment filesystem is read-only; no directory creation at import.
     if not os.path.exists(QR_PATH):
         logger.warning(
             "QR image tidak dijumpai: %s — admin perlu upload gambar QR ke assets/payment/qr.jpg",

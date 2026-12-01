@@ -95,12 +95,12 @@ def get_dispatcher_runtime():
 
     try:
         from aiogram import Dispatcher
-        from aiogram.fsm.storage.memory import MemoryStorage
+        from services.production_storage import ProductionStorage
         from aiogram.types import Update
         from handlers import all_routers
         from services import scheduler_service as scheduler_module
 
-        dispatcher = Dispatcher(storage=MemoryStorage())
+        dispatcher = Dispatcher(storage=ProductionStorage())
 
         for router in all_routers:
             dispatcher.include_router(router)
@@ -158,7 +158,7 @@ async def set_webhook_async():
         await bot_instance.set_webhook(
             url=webhook_url,
             secret_token=webhook_secret,
-            drop_pending_updates=True,
+            drop_pending_updates=False,
         )
         return webhook_url
     finally:
@@ -188,6 +188,7 @@ async def database_health_async():
     async with request_client_scope():
         client = await get_client()
         await client.table("bot_users").select("id").limit(1).execute()
+        await client.table("bot_fsm_state").select("state").limit(1).execute()
 
 
 async def cron_promote_async():
@@ -195,7 +196,8 @@ async def cron_promote_async():
     try:
         return {
             "ok": True,
-            "message": "cron endpoint alive",
+            "message": "Promotion worker disabled during maintenance",
+            "promotion_enabled": False,
             "bot_ready": True,
         }
     finally:
@@ -280,6 +282,9 @@ class handler(BaseHTTPRequestHandler):
                 self.send_json(200, {
                     "status": "healthy",
                     "database_ready": True,
+                    "persistent_fsm": True,
+                    "customer_payments_enabled": False,
+                    "promotion_enabled": False,
                     "timestamp": utc_now(),
                 })
             except Exception as exc:
