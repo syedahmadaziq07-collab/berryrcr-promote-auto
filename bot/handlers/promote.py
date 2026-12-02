@@ -28,7 +28,7 @@ def enabled(uid):
     if os.getenv("APPROVED_CHANNEL_UI_ENABLED", "") != "true":
         return False
     # Owner-only testing until the scheduler is explicitly enabled.
-    return uid == ADMIN_ID or os.getenv("APPROVED_CHANNEL_WORKER_ENABLED", "") == "true"
+    return ADMIN_ID > 0 and uid == ADMIN_ID
 
 def kb(*rows):
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -151,7 +151,7 @@ async def confirm(callback: CallbackQuery, state: FSMContext):
         store = ApprovedChannelStore(await get_client(), confirmation_id=nonce)
         job_id = await approve(callback.bot, store, post, confirmed=True)
         await state.clear()
-        await callback.message.answer("Jadual disimpan sebagai pending, bukan dihantar. " + ("Worker belum diaktifkan; ujian owner sahaja." if os.getenv("APPROVED_CHANNEL_WORKER_ENABLED", "") != "true" else "Semak status melalui Start Promote."), reply_markup=kb([("Batal jadual", "ap_cancel_job:" + UUID(job_id).hex)], [("Kembali", "main_menu")]))
+        await callback.message.answer("Jadual disimpan sebagai pending, bukan dihantar. " + ("Worker belum diaktifkan; ujian owner sahaja." if os.getenv("APPROVED_CHANNEL_PILOT_ENABLED", "") != "true" else "Ujian owner sahaja. Semak status melalui Start Promote."), reply_markup=kb([("Batal jadual", "ap_cancel_job:" + UUID(job_id).hex)], [("Kembali", "main_menu")]))
     except Exception:
         await callback.message.answer("Jadual tidak dapat disahkan. Draf mungkin berubah, preview tamat, atau sudah ada jadual. Semak Start Promote sebelum mencuba semula.")
 
