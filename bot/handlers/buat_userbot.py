@@ -36,6 +36,7 @@ async def _show_account_status(message, uid: int):
         rows = [[InlineKeyboardButton(text="Sahkan identiti Telegram", callback_data="buat_sambung_akaun")]]
         if verified:
             rows = [[InlineKeyboardButton(text="Padam pengesahan identiti", callback_data="disconnect_account")]]
+        rows.append([InlineKeyboardButton(text="Panduan sesi Telegram local (PC)", url="https://github.com/syedahmadaziq07-collab/berryrcr-promote-auto/tree/main/diagnostics#persistent-local-session-experimental")])
         rows.append([InlineKeyboardButton(text="Kembali", callback_data="main_menu")])
         await message.answer(
             "📚 Create Userbot\n"
@@ -43,7 +44,7 @@ async def _show_account_status(message, uid: int):
             f"Slot Userbot: {ub['userbot_id'] if ub else 'Belum dibeli'}\n"
             f"Pelan: {sub['plan'] if sub else 'Tiada'}\n"
             f"Identiti Telegram: {'Disahkan' if verified else 'Belum disahkan'}\n"
-            "Sesi Userbot: Tidak disambungkan\n"
+            "Sesi remote: Tidak disambungkan\n"
             "Auto Promote: Belum tersedia\n\n"
             "Pengesahan identiti percuma tidak memberikan bot akses kepada akaun peribadi anda.",
             parse_mode=None,
