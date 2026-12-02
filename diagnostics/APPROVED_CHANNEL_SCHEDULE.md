@@ -14,3 +14,9 @@ Before enabling customer scheduling:
 Offline test command: python -m unittest discover -s tests -p test_approved_channel_post.py
 
 No production schema, scheduler activation, paid checkout, or live sends are included.
+
+## Customer menu integration (draft)
+
+Start Promote now routes to a one-time announcement wizard when `APPROVED_CHANNEL_UI_ENABLED=true`. Until `APPROVED_CHANNEL_WORKER_ENABLED=true`, only ADMIN_ID may use the wizard. Both flags are off by default and must not be enabled for paying customers before end-to-end testing. Select a saved channel, enter the date/time in MYT, inspect the complete saved draft and confirm. The server binds confirmation to a nonce, owner, channel ID, scheduled time and exact draft hash. If the draft changes, confirmation fails. FSM stores metadata only. A pending job can be cancelled through the owner-scoped callback. Existing legacy promotion stays disabled. No remote session, recurring broadcast, or paid checkout is enabled.
+
+The separate production table was created and verified empty during the prior step; the worker is not wired yet. The menu integration is still on this draft branch, not production. Do not flip either flag yet.
