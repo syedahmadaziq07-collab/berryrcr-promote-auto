@@ -5,6 +5,8 @@ on:
       - 'bot/services/approved_channel_post.py'
       - 'bot/services/approved_channel_store.py'
       - 'tests/test_approved_channel*.py'
+      - 'tests/check_approved_channel_postgres.sh'
+      - 'diagnostics/approved_channel_schema_review.sql'
       - '.github/workflows/approved-channel-tests.yml'
 permissions:
   contents: read
@@ -17,3 +19,29 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -p 'test_approved_channel*.py' -v
+  database:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci-only-local-password
+          POSTGRES_DB: scheduler_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d scheduler_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SCHEDULER_CI_DB: scheduler_ci
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: ci
+      PGPASSWORD: ci-only-local-password
+      PGDATABASE: scheduler_ci
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tests/check_approved_channel_postgres.sh
