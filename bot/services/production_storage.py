@@ -5,7 +5,8 @@ from aiogram.fsm.storage.base import BaseStorage, StorageKey
 from aiogram.fsm.state import State
 from services.supabase_service import get_client
 
-SAFE_FIELDS = {"target_id", "target_name", "waktu_mula", "expert_group_id", "expert_group_title"}
+SAFE_FIELDS = {"target_id", "target_name", "waktu_mula", "expert_group_id", "expert_group_title",
+               "approved_channel_id", "approved_nonce", "approved_at", "approved_digest"}
 BLOCKED_STATES = ("BuatUserbotFSM:", "TransferUserbotFSM:", "LogMasukTokenFSM:", "GiftUserbotFSM:", "SettingsExtraFSM:")
 
 class ProductionStorage(BaseStorage):

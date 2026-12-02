@@ -1,0 +1,53 @@
+name: Approved channel offline tests
+on:
+  pull_request:
+    paths:
+      - 'bot/services/approved_channel_post.py'
+      - 'bot/services/approved_channel_store.py'
+      - 'bot/services/approved_channel_preview.py'
+      - 'bot/services/approved_channel_worker.py'
+      - 'bot/handlers/promote.py'
+      - 'bot/services/production_storage.py'
+      - 'api/index.py'
+      - 'tests/test_approved_channel*.py'
+      - 'tests/check_approved_channel_postgres.sh'
+      - 'diagnostics/approved_channel_schema_review.sql'
+      - '.github/workflows/approved-channel-tests.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m compileall -q api/index.py bot/handlers/promote.py bot/services/approved_channel_worker.py bot/services/approved_channel_preview.py bot/services/production_storage.py
+      - run: python -m unittest discover -s tests -p 'test_approved_channel*.py' -v
+  database:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci-only-local-password
+          POSTGRES_DB: scheduler_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d scheduler_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SCHEDULER_CI_DB: scheduler_ci
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: ci
+      PGPASSWORD: ci-only-local-password
+      PGDATABASE: scheduler_ci
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tests/check_approved_channel_postgres.sh

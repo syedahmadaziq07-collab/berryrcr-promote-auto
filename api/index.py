@@ -1,5 +1,6 @@
 from http.server import BaseHTTPRequestHandler
 import json
+import hmac
 import os
 import sys
 from pathlib import Path
@@ -192,14 +193,21 @@ async def database_health_async():
 
 
 async def cron_promote_async():
+    # Legacy account-session worker remains disabled.
+    if env("APPROVED_CHANNEL_UI_ENABLED") != "true" or env("APPROVED_CHANNEL_PILOT_ENABLED") != "true":
+        return {"ok": True, "promotion_enabled": False, "pilot_enabled": False}
+    from config import ADMIN_ID
+    from services.supabase_service import get_client, request_client_scope
+    from services.approved_channel_worker import tick
+
+    if ADMIN_ID <= 0:
+        raise RuntimeError("Pilot owner not configured")
     bot_instance = await build_bot_only()
     try:
-        return {
-            "ok": True,
-            "message": "Promotion worker disabled during maintenance",
-            "promotion_enabled": False,
-            "bot_ready": True,
-        }
+        async with request_client_scope():
+            client = await get_client()
+            result = await tick(bot_instance, client, ADMIN_ID)
+        return {"ok": True, "promotion_enabled": False, "pilot_enabled": True, **result}
     finally:
         await close_bot_runtime(bot_instance)
 
@@ -251,8 +259,7 @@ class handler(BaseHTTPRequestHandler):
             return False
 
         auth_header = self.headers.get("authorization", "")
-        query_secret = self.get_query().get("secret", "")
-        if auth_header != f"Bearer {expected}" and query_secret != expected:
+        if not hmac.compare_digest(auth_header.encode(), f"Bearer {expected}".encode()):
             self.send_json(401, {"ok": False, "error": "Unauthorized"})
             return False
 
@@ -391,11 +398,5 @@ class handler(BaseHTTPRequestHandler):
         try:
             self.send_json(200, run_async(cron_promote_async()))
         except Exception as exc:
-            log_exception("[CRON] failed", exc)
-            self.send_json(500, {
-                "ok": False,
-                "error": str(exc),
-                "type": type(exc).__name__,
-                "bot_setup_error": bot_setup_error,
-                "bot_setup_error_type": bot_setup_error_type,
-            })
+            print(f"[CRON] failed: {type(exc).__name__}")
+            self.send_json(500, {"ok": False, "error": "Scheduler tick not confirmed"})
